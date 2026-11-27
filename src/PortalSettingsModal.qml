@@ -7,8 +7,8 @@ Popup {
     parent: Overlay.overlay
     modal: true
     focus: true
-    width: Math.min(820, parent ? parent.width - 64 : 800)
-    height: Math.min(640, parent ? parent.height - 64 : 620)
+    width: Math.min(840, parent ? parent.width - 28 : 820)
+    height: Math.min(580, parent ? parent.height - 28 : 560)
     padding: 0
     enter: Transition {}
     exit: Transition {}
@@ -25,6 +25,7 @@ Popup {
         confirmClear = false;
         semField.text = backend.semesterName;
         moodleField.text = backend.moodleUrl;
+        moodleAttUrlField.text = backend.moodleAttendanceUrl;
         feedField.text = backend.moodleFeedUrl;
         mailField.text = backend.mailUrl;
         classroomField.text = backend.classroomUrl;
@@ -32,6 +33,8 @@ Popup {
         docsField.text = backend.docsUrl;
 
         monoSwitch.checked = backend.monochromeMode;
+        compactSideSwitch.checked = backend.compactSidebar;
+        shortcutHintsSwitch.checked = backend.showShortcutHints;
         clock24Switch.checked = backend.use24HourClock;
         autoExtractSwitch.checked = backend.autoExtractPortal;
         notifySwitch.checked = backend.notificationsEnabled;
@@ -40,8 +43,12 @@ Popup {
         quietSwitch.checked = backend.quietHoursEnabled;
 
         minAttSlider.value = backend.defaultMinAttendance;
+        warnMarginSlider.value = backend.attendanceWarnMargin;
         goalSlider.value = backend.dailyStudyGoalMinutes;
         focusSlider.value = backend.defaultFocusMinutes;
+        breakSlider.value = backend.focusBreakMinutes;
+        tempSlider.value = backend.aiTemperature;
+        pdfPagesSlider.value = backend.bluMaxPdfPages;
         leadSlider.value = backend.notifyLeadMinutes;
         chimeLoopSlider.value = backend.alarmLoopMs / 1000.0;
         alarmVolSlider.value = backend.alarmVolumePercent;
@@ -83,6 +90,7 @@ Popup {
     function saveAllSettings() {
         backend.semesterName = semField.text;
         backend.moodleUrl = moodleField.text;
+        backend.moodleAttendanceUrl = moodleAttUrlField.text;
         backend.moodleFeedUrl = feedField.text;
         backend.mailUrl = mailField.text;
         backend.classroomUrl = classroomField.text;
@@ -90,6 +98,8 @@ Popup {
         backend.docsUrl = docsField.text;
 
         backend.monochromeMode = monoSwitch.checked;
+        backend.compactSidebar = compactSideSwitch.checked;
+        backend.showShortcutHints = shortcutHintsSwitch.checked;
         backend.use24HourClock = clock24Switch.checked;
         backend.autoExtractPortal = autoExtractSwitch.checked;
         backend.notificationsEnabled = notifySwitch.checked;
@@ -98,8 +108,12 @@ Popup {
         backend.quietHoursEnabled = quietSwitch.checked;
 
         backend.defaultMinAttendance = Math.round(minAttSlider.value);
+        backend.attendanceWarnMargin = Math.round(warnMarginSlider.value);
         backend.dailyStudyGoalMinutes = Math.round(goalSlider.value);
         backend.defaultFocusMinutes = Math.round(focusSlider.value);
+        backend.focusBreakMinutes = Math.round(breakSlider.value);
+        backend.aiTemperature = Math.round(tempSlider.value * 10) / 10;
+        backend.bluMaxPdfPages = Math.round(pdfPagesSlider.value);
         backend.notifyLeadMinutes = Math.round(leadSlider.value);
         backend.alarmLoopMs = Math.round(chimeLoopSlider.value * 1000);
         backend.alarmVolumePercent = Math.round(alarmVolSlider.value);
@@ -124,37 +138,32 @@ Popup {
         anchors.fill: parent
         spacing: 0
 
-        // Top Title Strip
+        // Top Title Strip (48px)
         Rectangle {
             Layout.fillWidth: true
-            height: 54
+            height: 48
             color: win.bgVoid
             radius: 10
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: 10
-                color: win.bgVoid
-            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 10; color: win.bgVoid }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.ruleColor }
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 22
-                anchors.rightMargin: 18
+                anchors.leftMargin: 20
+                anchors.rightMargin: 16
                 Text {
                     text: qsTr("Settings")
                     color: win.inkPrimary
                     font.family: win.uiFont
-                    font.pixelSize: 16
+                    font.pixelSize: 15
                     font.weight: Font.DemiBold
                 }
                 Item { Layout.fillWidth: true }
                 BrutalButton {
                     text: "×"
                     flat: true
-                    implicitWidth: 30
-                    implicitHeight: 30
+                    implicitWidth: 28
+                    implicitHeight: 28
                     leftPadding: 0
                     rightPadding: 0
                     onClicked: modal.requestClose()
@@ -162,74 +171,80 @@ Popup {
             }
         }
 
-        // Main Split: Left Category Sidebar + Right Active Settings Pane
+        // Main Split: Left Scrollable Categories | Right Scrollable Form
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
 
-            // Sidebar Categories
             Rectangle {
-                Layout.preferredWidth: 204
+                Layout.preferredWidth: win.compactWindow ? 166 : 196
                 Layout.fillHeight: true
                 color: win.bgVoid
                 Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: win.ruleColor }
 
-                ColumnLayout {
+                ScrollView {
                     anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 4
+                    anchors.margins: 8
+                    contentWidth: availableWidth
+                    clip: true
 
-                    Repeater {
-                        model: [
-                            { id: "general", label: qsTr("General & Theme") },
-                            { id: "goals", label: qsTr("Attendance & Goals") },
-                            { id: "sicsr", label: qsTr("SICSR & Calendar") },
-                            { id: "portals", label: qsTr("Portals & Web") },
-                            { id: "ai", label: qsTr("AI Mail Gist") },
-                            { id: "alarms", label: qsTr("Alarms & Quiet") }
-                        ]
-                        delegate: Item {
-                            required property var modelData
-                            readonly property bool active: modal.activeSection === modelData.id
-                            Layout.fillWidth: true
-                            height: 38
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: 4
 
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: 8
-                                color: active ? win.bgCardHover : (catHover.hovered ? win.bgCard : "transparent")
+                        Repeater {
+                            model: [
+                                { id: "general", label: qsTr("Appearance & Window") },
+                                { id: "goals", label: qsTr("Attendance & Goals") },
+                                { id: "sicsr", label: qsTr("SICSR & Moodle") },
+                                { id: "portals", label: qsTr("Portals & Data") },
+                                { id: "ai", label: qsTr("Blu AI & Mail Gist") },
+                                { id: "alarms", label: qsTr("Alarms & Takeover") }
+                            ]
+                            delegate: Item {
+                                required property var modelData
+                                readonly property bool active: modal.activeSection === modelData.id
+                                Layout.fillWidth: true
+                                height: 36
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 8
+                                    color: active ? win.bgCardHover : (catHover.hovered ? win.bgCard : "transparent")
+                                }
+                                Rectangle {
+                                    visible: active
+                                    width: 3
+                                    height: 16
+                                    radius: 2
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 4
+                                    color: win.activeAccent
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 14
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 8
+                                    elide: Text.ElideRight
+                                    text: modelData.label
+                                    color: active ? win.inkPrimary : win.inkSecondary
+                                    font.family: win.uiFont
+                                    font.pixelSize: 12
+                                    font.weight: active ? Font.DemiBold : Font.Normal
+                                }
+                                HoverHandler { id: catHover }
+                                TapHandler { onTapped: modal.activeSection = modelData.id }
                             }
-                            Rectangle {
-                                visible: active
-                                width: 3
-                                height: 18
-                                radius: 2
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left
-                                anchors.leftMargin: 4
-                                color: win.activeAccent
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left
-                                anchors.leftMargin: 16
-                                text: modelData.label
-                                color: active ? win.inkPrimary : win.inkSecondary
-                                font.family: win.uiFont
-                                font.pixelSize: 13
-                                font.weight: active ? Font.DemiBold : Font.Normal
-                            }
-                            HoverHandler { id: catHover }
-                            TapHandler { onTapped: modal.activeSection = modelData.id }
                         }
                     }
-
-                    Item { Layout.fillHeight: true }
                 }
             }
 
-            // Right Form Area
+            // Right Form Area (scrollable cleanly so bottom Save bar never disappears)
             ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -238,23 +253,65 @@ Popup {
 
                 ColumnLayout {
                     width: parent.width
-                    anchors.margins: 24
                     spacing: 0
 
-                    // 1. GENERAL & APPEARANCE
+                    // 1. APPEARANCE & WINDOW
                     ColumnLayout {
                         visible: modal.activeSection === "general"
                         Layout.fillWidth: true
-                        Layout.margins: 24
-                        spacing: 16
+                        Layout.margins: 20
+                        spacing: 14
 
-                        Text { text: qsTr("General & Appearance"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        Text { text: qsTr("Appearance & Window"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
+
+                        BrutalSwitch {
+                            id: monoSwitch
+                            Layout.fillWidth: true
+                            label: qsTr("Monochrome Mode (Default)")
+                            hint: qsTr("Pure black & bone white palette; turn off to match your Omarchy desktop theme accent.")
+                        }
+
+                        BrutalSwitch {
+                            id: compactSideSwitch
+                            Layout.fillWidth: true
+                            label: qsTr("Compact Sidebar")
+                            hint: qsTr("Narrower navigation rail for split windows or smaller screens.")
+                        }
+
+                        BrutalSwitch {
+                            id: shortcutHintsSwitch
+                            Layout.fillWidth: true
+                            label: qsTr("Show Shortcut Key Hints")
+                            hint: qsTr("Display B / Ctrl+K badges inside top header pills.")
+                        }
+
+                        BrutalSwitch {
+                            id: clock24Switch
+                            Layout.fillWidth: true
+                            label: qsTr("24-Hour Time Format")
+                            hint: qsTr("Display slots and alarms as 14:30 instead of 2:30 PM.")
+                        }
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 6
-                            Text { text: qsTr("Semester Label"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
-                            BrutalField { id: semField; Layout.fillWidth: true; placeholderText: qsTr("Semester V · SICSR") }
+                            Text { text: qsTr("Window Size Preset"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                            RowLayout {
+                                spacing: 8
+                                Repeater {
+                                    model: [
+                                        { id: "compact", label: qsTr("Compact (1024×620)") },
+                                        { id: "balanced", label: qsTr("Laptop (1140×670)") },
+                                        { id: "wide", label: qsTr("Wide (1300×740)") }
+                                    ]
+                                    delegate: BrutalButton {
+                                        required property var modelData
+                                        text: modelData.label
+                                        active: backend.windowPreset === modelData.id
+                                        onClicked: backend.windowPreset = modelData.id
+                                    }
+                                }
+                            }
                         }
 
                         ColumnLayout {
@@ -279,40 +336,11 @@ Popup {
                             }
                         }
 
-                        BrutalSwitch {
-                            id: monoSwitch
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            label: qsTr("Pure Bone Monochrome Accents")
-                            hint: qsTr("Keep accents pure black & white; turn off to sync with your Omarchy desktop theme.")
-                        }
-
-                        BrutalSwitch {
-                            id: clock24Switch
-                            Layout.fillWidth: true
-                            label: qsTr("24-Hour Time Format")
-                            hint: qsTr("Display class slots and alarms as 14:30 instead of 2:30 PM.")
-                        }
-
-                        Rectangle { Layout.fillWidth: true; height: 1; color: win.ruleColor }
-
-                        Text { text: qsTr("Data & Backup"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 14; font.weight: Font.DemiBold }
-                        RowLayout {
-                            spacing: 8
-                            BrutalButton { text: qsTr("Backup JSON"); onClicked: backend.pickAndExportData() }
-                            BrutalButton {
-                                text: modal.confirmClear ? qsTr("Click Again to Confirm") : qsTr("Reset All Data")
-                                active: modal.confirmClear
-                                activeBorderColor: win.inkDanger
-                                activeTextColor: win.inkDanger
-                                onClicked: {
-                                    if (modal.confirmClear) {
-                                        backend.clearAllData();
-                                        modal.confirmClear = false;
-                                    } else {
-                                        modal.confirmClear = true;
-                                    }
-                                }
-                            }
+                            spacing: 6
+                            Text { text: qsTr("Semester Label"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                            BrutalField { id: semField; Layout.fillWidth: true; placeholderText: qsTr("Semester V · SICSR") }
                         }
                     }
 
@@ -320,8 +348,8 @@ Popup {
                     ColumnLayout {
                         visible: modal.activeSection === "goals"
                         Layout.fillWidth: true
-                        Layout.margins: 24
-                        spacing: 18
+                        Layout.margins: 20
+                        spacing: 16
 
                         Text { text: qsTr("Attendance & Study Goals"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
 
@@ -332,6 +360,16 @@ Popup {
                             from: 50
                             to: 95
                             stepSize: 5
+                            suffix: "%"
+                        }
+
+                        BrutalSlider {
+                            id: warnMarginSlider
+                            Layout.fillWidth: true
+                            label: qsTr("Caution Warning Buffer Above Minimum")
+                            from: 0
+                            to: 15
+                            stepSize: 1
                             suffix: "%"
                         }
 
@@ -355,6 +393,16 @@ Popup {
                             suffix: " min"
                         }
 
+                        BrutalSlider {
+                            id: breakSlider
+                            Layout.fillWidth: true
+                            label: qsTr("Short Break Duration")
+                            from: 5
+                            to: 30
+                            stepSize: 5
+                            suffix: " min"
+                        }
+
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 6
@@ -363,16 +411,16 @@ Popup {
                         }
                     }
 
-                    // 3. SICSR & CALENDAR SYNC
+                    // 3. SICSR & MOODLE SYNC
                     ColumnLayout {
                         visible: modal.activeSection === "sicsr"
                         Layout.fillWidth: true
-                        Layout.margins: 24
+                        Layout.margins: 20
                         spacing: 14
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("SICSR Timetable & Calendar"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
+                            Text { text: qsTr("SICSR Timetable & Moodle Sync"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
                             Item { Layout.fillWidth: true }
                             BrutalButton { text: backend.busy ? qsTr("Loading...") : qsTr("Refresh Batches"); enabled: !backend.busy; implicitHeight: 30; onClicked: backend.fetchSicsrBatches() }
                             AccentButton { text: qsTr("Sync Now"); enabled: !backend.busy && backend.sicsrBatches.length > 0; implicitHeight: 30; onClicked: backend.syncSicsrTimetable() }
@@ -405,7 +453,7 @@ Popup {
 
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 170
+                            height: 150
                             color: win.bgCard
                             radius: 8
                             border.width: 1
@@ -419,7 +467,7 @@ Popup {
                                     required property var modelData
                                     readonly property bool picked: modal.isBatchSelected(modelData.code)
                                     width: ListView.view.width
-                                    height: 30
+                                    height: 28
                                     radius: 6
                                     color: picked ? win.bgCardHover : "transparent"
                                     RowLayout {
@@ -438,6 +486,25 @@ Popup {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 6
+                            Text { text: qsTr("Official Moodle Attendance Source-of-Truth URL"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                BrutalField { id: moodleAttUrlField; Layout.fillWidth: true }
+                                BrutalButton {
+                                    text: qsTr("Sync Attendance")
+                                    onClicked: {
+                                        modal.saveAllSettings();
+                                        modal.requestClose();
+                                        backend.requestMoodleAttendanceSync();
+                                    }
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
                             Text { text: qsTr("Moodle iCal Export Feed (.ics)"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
                             RowLayout {
                                 Layout.fillWidth: true
@@ -449,14 +516,14 @@ Popup {
                         }
                     }
 
-                    // 4. PORTALS & WEBENGINE
+                    // 4. PORTALS & DATA
                     ColumnLayout {
                         visible: modal.activeSection === "portals"
                         Layout.fillWidth: true
-                        Layout.margins: 24
+                        Layout.margins: 20
                         spacing: 14
 
-                        Text { text: qsTr("Portals & Embedded Browser"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        Text { text: qsTr("Portals & Data Management"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
 
                         BrutalSwitch {
                             id: autoExtractSwitch
@@ -471,21 +538,40 @@ Popup {
                         ColumnLayout { Layout.fillWidth: true; spacing: 5; Text { text: qsTr("Drive URL"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 } BrutalField { id: driveField; Layout.fillWidth: true } }
                         ColumnLayout { Layout.fillWidth: true; spacing: 5; Text { text: qsTr("Docs URL"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 } BrutalField { id: docsField; Layout.fillWidth: true } }
 
-                        RowLayout {
+                        Rectangle { Layout.fillWidth: true; height: 1; color: win.ruleColor }
+
+                        Text { text: qsTr("Backup & Maintenance"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        Flow {
+                            Layout.fillWidth: true
                             spacing: 8
+                            BrutalButton { text: qsTr("Backup JSON"); onClicked: backend.pickAndExportData() }
                             BrutalButton { text: qsTr("Clear Web Cache"); onClicked: backend.clearWebCache() }
                             BrutalButton { text: qsTr("Clear Mail Gist"); onClicked: backend.clearMailGist() }
+                            BrutalButton {
+                                text: modal.confirmClear ? qsTr("Click Again to Confirm") : qsTr("Reset All Data")
+                                active: modal.confirmClear
+                                activeBorderColor: win.inkDanger
+                                activeTextColor: win.inkDanger
+                                onClicked: {
+                                    if (modal.confirmClear) {
+                                        backend.clearAllData();
+                                        modal.confirmClear = false;
+                                    } else {
+                                        modal.confirmClear = true;
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    // 5. AI MAIL GIST
+                    // 5. BLU AI & MAIL GIST
                     ColumnLayout {
                         visible: modal.activeSection === "ai"
                         Layout.fillWidth: true
-                        Layout.margins: 24
+                        Layout.margins: 20
                         spacing: 14
 
-                        Text { text: qsTr("AI Mail Gist Configuration"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        Text { text: qsTr("Blu AI & Mail Gist Configuration"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
 
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -523,36 +609,54 @@ Popup {
                             }
                         }
 
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text { text: qsTr("Model ID"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                            BrutalField {
+                                id: aiModelField
+                                Layout.fillWidth: true
+                                placeholderText: backend.aiProvider === "openai" ? "gpt-4o-mini" : "gemini-2.5-flash"
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gpt-4o-mini", "llama-3.3-70b-versatile"]
+                                    delegate: BrutalButton {
+                                        required property string modelData
+                                        text: modelData
+                                        implicitHeight: 24
+                                        active: aiModelField.text.trim() === modelData
+                                        onClicked: aiModelField.text = modelData
+                                    }
+                                }
+                            }
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 10
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 6
-                                Text { text: qsTr("Model"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
-                                BrutalField {
-                                    id: aiModelField
+                                Text { text: qsTr("Blu Teaching Style"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                                BrutalDropdown {
                                     Layout.fillWidth: true
-                                    placeholderText: backend.aiProvider === "openai" ? "gpt-4o-mini" : "gemini-2.5-flash"
-                                }
-                                RowLayout {
-                                    spacing: 6
-                                    Repeater {
-                                        model: ["gemini-2.5-flash", "gemini-2.5-pro", "gpt-4o-mini"]
-                                        delegate: BrutalButton {
-                                            required property string modelData
-                                            text: modelData
-                                            implicitHeight: 24
-                                            active: aiModelField.text.trim() === modelData
-                                            onClicked: aiModelField.text = modelData
-                                        }
-                                    }
+                                    model: [
+                                        { id: "coach", label: qsTr("Concise Coach") },
+                                        { id: "socratic", label: qsTr("Socratic Teacher") },
+                                        { id: "strict", label: qsTr("Strict Exam Tutor") }
+                                    ]
+                                    textRole: "label"
+                                    currentIndex: backend.bluPersonality === "socratic" ? 1 : (backend.bluPersonality === "strict" ? 2 : 0)
+                                    onActivated: function(idx) { backend.bluPersonality = model[idx].id; }
                                 }
                             }
                             ColumnLayout {
-                                Layout.preferredWidth: 190
+                                Layout.fillWidth: true
                                 spacing: 6
-                                Text { text: qsTr("Summary Style"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                                Text { text: qsTr("Mail Summary Style"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
                                 BrutalDropdown {
                                     Layout.fillWidth: true
                                     model: [
@@ -565,6 +669,26 @@ Popup {
                                     onActivated: function(idx) { backend.aiSummaryStyle = model[idx].id; }
                                 }
                             }
+                        }
+
+                        BrutalSlider {
+                            id: tempSlider
+                            Layout.fillWidth: true
+                            label: qsTr("Blu Creativity (Temperature)")
+                            from: 0.0
+                            to: 0.9
+                            stepSize: 0.1
+                            suffix: ""
+                        }
+
+                        BrutalSlider {
+                            id: pdfPagesSlider
+                            Layout.fillWidth: true
+                            label: qsTr("Max PDF Pages Read Per Document")
+                            from: 2
+                            to: 12
+                            stepSize: 1
+                            suffix: " pp"
                         }
 
                         ColumnLayout {
@@ -596,15 +720,20 @@ Popup {
                                     backend.summarizeMailWithAi();
                                 }
                             }
+                            BrutalButton {
+                                text: qsTr("Clear Blu Chat")
+                                flat: true
+                                onClicked: backend.clearBluChat()
+                            }
                         }
                     }
 
-                    // 6. ALARMS & NOTIFICATIONS
+                    // 6. ALARMS & TAKEOVER
                     ColumnLayout {
                         visible: modal.activeSection === "alarms"
                         Layout.fillWidth: true
-                        Layout.margins: 24
-                        spacing: 16
+                        Layout.margins: 20
+                        spacing: 14
 
                         Text { text: qsTr("Alarms, Takeover & Quiet Hours"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
 
@@ -682,6 +811,24 @@ Popup {
                             suffix: "s"
                         }
 
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text { text: qsTr("Default Snooze Length (Spacebar)"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                            RowLayout {
+                                spacing: 8
+                                Repeater {
+                                    model: [5, 10, 15]
+                                    delegate: BrutalButton {
+                                        required property int modelData
+                                        text: modelData + " min"
+                                        active: backend.defaultSnoozeMinutes === modelData
+                                        onClicked: backend.defaultSnoozeMinutes = modelData
+                                    }
+                                }
+                            }
+                        }
+
                         BrutalSwitch {
                             id: notifySwitch
                             Layout.fillWidth: true
@@ -724,24 +871,19 @@ Popup {
             }
         }
 
-        // Bottom Save Bar
+        // Bottom Save Bar (Always Pinned Visible)
         Rectangle {
             Layout.fillWidth: true
-            height: 54
+            height: 50
             color: win.bgVoid
             radius: 10
-            Rectangle {
-                anchors.top: parent.top
-                width: parent.width
-                height: 10
-                color: win.bgVoid
-            }
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 10; color: win.bgVoid }
             Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.ruleColor }
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 22
-                anchors.rightMargin: 20
+                anchors.leftMargin: 20
+                anchors.rightMargin: 16
                 spacing: 8
 
                 Text {

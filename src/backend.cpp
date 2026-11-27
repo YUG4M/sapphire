@@ -555,6 +555,97 @@ void Backend::previewAlarmSound(const QString &profileOverride) {
         setStatus(tr("Previewing %1 alarm sound.").arg(m_alarmSoundProfile.toUpper()));
 }
 
+void Backend::setWindowPreset(const QString &preset) {
+    const QString p = (preset == "compact" || preset == "wide") ? preset : QStringLiteral("balanced");
+    if (m_windowPreset == p)
+        return;
+    m_windowPreset = p;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setCompactSidebar(bool compact) {
+    if (m_compactSidebar == compact)
+        return;
+    m_compactSidebar = compact;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setShowShortcutHints(bool show) {
+    if (m_showShortcutHints == show)
+        return;
+    m_showShortcutHints = show;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAttendanceWarnMargin(int pct) {
+    const int c = std::clamp(pct, 0, 15);
+    if (m_attendanceWarnMargin == c)
+        return;
+    m_attendanceWarnMargin = c;
+    rebuildDerivedState();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setFocusBreakMinutes(int mins) {
+    const int c = std::clamp(mins, 5, 30);
+    if (m_focusBreakMinutes == c)
+        return;
+    m_focusBreakMinutes = c;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setMoodleAttendanceUrl(const QString &url) {
+    const QString u = url.trimmed();
+    if (m_moodleAttendanceUrl == u)
+        return;
+    m_moodleAttendanceUrl = u.isEmpty()
+                                ? QStringLiteral("https://lms.sicsr.ac.in/mod/attendance/view.php?mode=2&sesscourses=all&id=10139&view=5")
+                                : u;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setBluPersonality(const QString &tone) {
+    const QString t = (tone == "socratic" || tone == "strict") ? tone : QStringLiteral("coach");
+    if (m_bluPersonality == t)
+        return;
+    m_bluPersonality = t;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAiTemperature(double temp) {
+    const double t = std::clamp(temp, 0.0, 0.9);
+    if (std::abs(m_aiTemperature - t) < 0.01)
+        return;
+    m_aiTemperature = t;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setBluMaxPdfPages(int pages) {
+    const int p = std::clamp(pages, 2, 12);
+    if (m_bluMaxPdfPages == p)
+        return;
+    m_bluMaxPdfPages = p;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setDefaultSnoozeMinutes(int mins) {
+    const int m = (mins == 10 || mins == 15) ? mins : 5;
+    if (m_defaultSnoozeMinutes == m)
+        return;
+    m_defaultSnoozeMinutes = m;
+    saveToDisk();
+    emit settingsChanged();
+}
+
 void Backend::updateStudentProfile(const QVariantMap &profile) {
     QVariantMap next = m_studentProfile;
     const QStringList keys = {
@@ -649,6 +740,16 @@ QJsonObject Backend::exportSnapshot() const {
     settings["quietHoursEnd"] = m_quietHoursEnd;
     settings["alarmSoundProfile"] = m_alarmSoundProfile;
     settings["alarmVolumePercent"] = m_alarmVolumePercent;
+    settings["windowPreset"] = m_windowPreset;
+    settings["compactSidebar"] = m_compactSidebar;
+    settings["showShortcutHints"] = m_showShortcutHints;
+    settings["attendanceWarnMargin"] = m_attendanceWarnMargin;
+    settings["focusBreakMinutes"] = m_focusBreakMinutes;
+    settings["moodleAttendanceUrl"] = m_moodleAttendanceUrl;
+    settings["bluPersonality"] = m_bluPersonality;
+    settings["aiTemperature"] = m_aiTemperature;
+    settings["bluMaxPdfPages"] = m_bluMaxPdfPages;
+    settings["defaultSnoozeMinutes"] = m_defaultSnoozeMinutes;
     settings["studentProfile"] = QJsonObject::fromVariantMap(m_studentProfile);
     settings["mailDigest"] = m_mailDigest;
     settings["mailLastSyncedIso"] = m_mailLastSyncedIso;
@@ -848,7 +949,7 @@ void Backend::restoreSnapshot(const QJsonObject &root) {
         m_notificationsEnabled = settings.value("notificationsEnabled").toBool(true);
         m_alarmSoundEnabled = settings.value("alarmSoundEnabled").toBool(true);
         m_alarmTakeoverEnabled = settings.value("alarmTakeoverEnabled").toBool(true);
-        m_monochromeMode = settings.value("monochromeMode").toBool(false);
+        m_monochromeMode = settings.value("monochromeMode").toBool(true);
         m_dailyStudyGoalMinutes = std::clamp(settings.value("dailyStudyGoalMinutes").toInt(120), 15, 720);
         if (settings.contains("goalReminderTime"))
             m_goalReminderTime = settings.value("goalReminderTime").toString();
@@ -884,6 +985,21 @@ void Backend::restoreSnapshot(const QJsonObject &root) {
             m_quietHoursEnd = settings.value("quietHoursEnd").toString("07:00");
         m_alarmSoundProfile = settings.value("alarmSoundProfile").toString("chime");
         m_alarmVolumePercent = std::clamp(settings.value("alarmVolumePercent").toInt(85), 20, 100);
+        m_windowPreset = settings.value("windowPreset").toString("balanced");
+        m_compactSidebar = settings.value("compactSidebar").toBool(false);
+        m_showShortcutHints = settings.value("showShortcutHints").toBool(true);
+        m_attendanceWarnMargin = std::clamp(settings.value("attendanceWarnMargin").toInt(5), 0, 15);
+        m_focusBreakMinutes = std::clamp(settings.value("focusBreakMinutes").toInt(5), 5, 30);
+        if (settings.contains("moodleAttendanceUrl")) {
+            const QString u = settings.value("moodleAttendanceUrl").toString().trimmed();
+            if (!u.isEmpty())
+                m_moodleAttendanceUrl = u;
+        }
+        m_bluPersonality = settings.value("bluPersonality").toString("coach");
+        m_aiTemperature = std::clamp(settings.value("aiTemperature").toDouble(0.3), 0.0, 0.9);
+        m_bluMaxPdfPages = std::clamp(settings.value("bluMaxPdfPages").toInt(6), 2, 12);
+        const int snz = settings.value("defaultSnoozeMinutes").toInt(5);
+        m_defaultSnoozeMinutes = (snz == 10 || snz == 15) ? snz : 5;
         m_alarmPlayer.setSoundProfile(m_alarmSoundProfile);
         m_alarmPlayer.setVolume(m_alarmVolumePercent / 100.0);
         m_studentProfile = settings.value("studentProfile").toObject().toVariantMap();
@@ -1236,7 +1352,7 @@ void Backend::rebuildDerivedState() {
         if (c.totalClasses > 0) {
             if (pct + 1e-9 < c.minAttendance)
                 status = "danger";
-            else if (skip == 0)
+            else if (skip == 0 || (pct < c.minAttendance + m_attendanceWarnMargin))
                 status = "warning";
         }
         const int cSylTotal = sylTotalByCourse.value(c.id);
@@ -3038,7 +3154,7 @@ QString Backend::extractPdfSnippet(const QString &path, int maxChars) const {
     if (pdf.load(path) != QPdfDocument::Error::None)
         return {};
     QString collected;
-    const int pageLimit = std::min(6, pdf.pageCount());
+    const int pageLimit = std::min(m_bluMaxPdfPages, pdf.pageCount());
     for (int i = 0; i < pageLimit && collected.size() < maxChars; ++i) {
         QString txt = pdf.getAllText(i).text();
         txt.replace(QRegularExpression("\\s+"), " ");
@@ -3809,11 +3925,16 @@ void Backend::askBlu(const QString &question, const QString &courseId) {
             history.append(QJsonObject{{"role", m.value("role").toString()}, {"text", m.value("text").toString().left(400)}});
     }
 
+    const QString toneNote = (m_bluPersonality == "socratic")
+                                 ? QStringLiteral("Guide with sharp clarifying questions and concise steps rather than dumping full solutions immediately.")
+                                 : ((m_bluPersonality == "strict")
+                                        ? QStringLiteral("Be a strict exam-focused mentor: terse, direct, zero fluff, call out attendance and deadline risks bluntly.")
+                                        : QStringLiteral("Be a supportive, crystal-clear coach with actionable study steps and structured Markdown bullets."));
     const QString sysPrompt = QStringLiteral(
-        "You are Blu, the brilliant, concise AI teacher and mascot inside Sapphire for a SICSR university student. "
+        "You are Blu, the AI teacher and mascot inside Sapphire for a SICSR university student. %1 "
         "You have live access to their official Moodle attendance (including exact attended/total and skip margin), "
         "SICSR timetable, syllabus units, Markdown notes, attached PDF extracts, pending deadlines, and Gmail notices. "
-        "Teach clearly using short structured Markdown bullets, exact course codes, and concrete numbers. Never invent nonexistent courses or attendance numbers.");
+        "Cite exact course codes and numbers. Never invent nonexistent courses or attendance numbers.").arg(toneNote);
     const QString userPrompt = QStringLiteral("Context JSON:\n%1\n\nRecent conversation:\n%2\n\nStudent question: %3")
                                    .arg(QString::fromUtf8(QJsonDocument(ctx).toJson(QJsonDocument::Compact)),
                                         QString::fromUtf8(QJsonDocument(history).toJson(QJsonDocument::Compact)),
@@ -3821,7 +3942,7 @@ void Backend::askBlu(const QString &question, const QString &courseId) {
 
     m_bluBusy = true;
     emit bluChanged();
-    postAiPrompt(sysPrompt, userPrompt, false, 0.35, 30000,
+    postAiPrompt(sysPrompt, userPrompt, false, m_aiTemperature, 30000,
                  [this](const QString &textOut, const QString &err) {
                      m_bluBusy = false;
                      if (!err.isEmpty()) {

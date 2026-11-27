@@ -88,7 +88,7 @@ Item {
         sequence: "Space"
         enabled: alarmOverlay.visible
         context: Qt.ApplicationShortcut
-        onActivated: backend.snoozeActiveAlarm(5)
+        onActivated: backend.snoozeActiveAlarm(backend.defaultSnoozeMinutes)
     }
 
     Rectangle {

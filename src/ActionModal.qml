@@ -8,8 +8,9 @@ Popup {
     parent: Overlay.overlay
     modal: true
     focus: true
-    width: 490
-    padding: 22
+    width: Math.min(480, parent ? parent.width - 28 : 480)
+    height: Math.min(470, parent ? parent.height - 28 : 470)
+    padding: 20
     enter: Transition {}
     exit: Transition {}
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -107,7 +108,7 @@ Popup {
     }
 
     ColumnLayout {
-        width: parent.width
+        anchors.fill: parent
         spacing: 12
 
         RowLayout {
@@ -138,6 +139,16 @@ Popup {
             font.pixelSize: 15
             font.weight: Font.DemiBold
         }
+
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
+
+            ColumnLayout {
+                width: parent.width
+                spacing: 8
 
         // TASK FORM
         ColumnLayout {
@@ -338,6 +349,8 @@ Popup {
                 id: dUrl
                 Layout.fillWidth: true
                 placeholderText: qsTr("https://... or local path")
+            }
+        }
             }
         }
 

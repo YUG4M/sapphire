@@ -60,7 +60,7 @@ Item {
 
         // Left Course List Card
         Rectangle {
-            Layout.preferredWidth: 280
+            Layout.preferredWidth: win.compactWindow ? 200 : 236
             Layout.fillHeight: true
             radius: 10
             color: win.bgCard

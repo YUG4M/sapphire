@@ -8,8 +8,9 @@ Popup {
     parent: Overlay.overlay
     modal: true
     focus: true
-    width: 540
-    padding: 22
+    width: Math.min(520, parent ? parent.width - 28 : 520)
+    height: Math.min(490, parent ? parent.height - 28 : 490)
+    padding: 18
     enter: Transition {}
     exit: Transition {}
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -25,7 +26,7 @@ Popup {
     }
 
     ColumnLayout {
-        width: parent.width
+        anchors.fill: parent
         spacing: 10
 
         RowLayout {
@@ -55,54 +56,66 @@ Popup {
             color: win.ruleColor
         }
 
-        Repeater {
-            model: [
-                { key: "1 – 7", desc: qsTr("Switch Gist, Timetable, Courses, Study, Portal, Profile, Blu AI") },
-                { key: "B", desc: qsTr("Toggle Blu AI Tutor & Optimizer quick drawer") },
-                { key: "Ctrl+K", desc: qsTr("Open global command palette (jump anywhere)") },
-                { key: "Space", desc: qsTr("Check in next class, toggle task, or flip flashcard") },
-                { key: "N", desc: qsTr("Add task, slot, course, or note for current tab") },
-                { key: "F", desc: qsTr("Start or pause focus study timer") },
-                { key: "M / E", desc: qsTr("Open Moodle or Gmail inside Sapphire Portal") },
-                { key: "P", desc: qsTr("Open SICSR sync, portals, goals & alarm settings") },
-                { key: "W", desc: qsTr("Toggle weekend columns in Timetable") },
-                { key: "J / K", desc: qsTr("Step selection in Courses, Notes, or Flashcards") },
-                { key: "/", desc: qsTr("Search course notes") },
-                { key: "Ctrl+S", desc: qsTr("Save active note & sync Q:/A: flashcards") },
-                { key: "Ctrl+Z / Shift+Z", desc: qsTr("Undo / Redo") },
-                { key: "?", desc: qsTr("Toggle this shortcut overlay") },
-                { key: "Q", desc: qsTr("Quit Sapphire") }
-            ]
-            delegate: Rectangle {
-                required property var modelData
-                Layout.fillWidth: true
-                implicitHeight: 28
-                color: "transparent"
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
 
-                Rectangle {
-                    anchors.bottom: parent.bottom
-                    width: parent.width
-                    height: 1
-                    color: win.ruleColor
-                }
+            ColumnLayout {
+                width: parent.width
+                spacing: 0
 
-                RowLayout {
-                    anchors.fill: parent
-                    spacing: 12
-                    Text {
-                        Layout.preferredWidth: 135
-                        text: modelData.key
-                        color: win.activeAccent
-                        font.family: win.monoFont
-                        font.pixelSize: 11
-                        font.bold: true
-                    }
-                    Text {
+                Repeater {
+                    model: [
+                        { key: "1 – 7", desc: qsTr("Switch Gist, Timetable, Courses, Study, Portal, Blu AI, Profile") },
+                        { key: "B", desc: qsTr("Toggle Blu AI Tutor & Optimizer quick drawer") },
+                        { key: "Ctrl+K", desc: qsTr("Open global command palette (jump anywhere)") },
+                        { key: "Space", desc: qsTr("Check in next class, toggle task, or flip flashcard") },
+                        { key: "N", desc: qsTr("Add task, slot, course, or note for current tab") },
+                        { key: "F", desc: qsTr("Start or pause focus study timer") },
+                        { key: "M / E", desc: qsTr("Open Moodle or Gmail inside Sapphire Portal") },
+                        { key: "P", desc: qsTr("Open SICSR sync, portals, goals & alarm settings") },
+                        { key: "W", desc: qsTr("Toggle weekend columns in Timetable") },
+                        { key: "J / K", desc: qsTr("Step selection in Courses, Notes, or Flashcards") },
+                        { key: "/", desc: qsTr("Search course notes") },
+                        { key: "Ctrl+S", desc: qsTr("Save active note & sync Q:/A: flashcards") },
+                        { key: "Ctrl+Z / Shift+Z", desc: qsTr("Undo / Redo") },
+                        { key: "?", desc: qsTr("Toggle this shortcut overlay") },
+                        { key: "Q", desc: qsTr("Quit Sapphire") }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
                         Layout.fillWidth: true
-                        text: modelData.desc
-                        color: win.inkSecondary
-                        font.pixelSize: 12
-                        elide: Text.ElideRight
+                        implicitHeight: 28
+                        color: "transparent"
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: 1
+                            color: win.ruleColor
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 12
+                            Text {
+                                Layout.preferredWidth: 135
+                                text: modelData.key
+                                color: win.activeAccent
+                                font.family: win.monoFont
+                                font.pixelSize: 11
+                                font.bold: true
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.desc
+                                color: win.inkSecondary
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
                     }
                 }
             }

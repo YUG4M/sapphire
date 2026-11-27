@@ -2,13 +2,18 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Window
 
 ApplicationWindow {
     id: win
-    width: 1320
-    height: 840
-    minimumWidth: 960
-    minimumHeight: 600
+    width: backend.windowPreset === "compact" ? Math.min(1024, Math.round(Screen.desktopAvailableWidth * 0.84))
+         : (backend.windowPreset === "wide" ? Math.min(1300, Math.round(Screen.desktopAvailableWidth * 0.90))
+         : Math.min(1140, Math.round(Screen.desktopAvailableWidth * 0.86)))
+    height: backend.windowPreset === "compact" ? Math.min(620, Math.round(Screen.desktopAvailableHeight * 0.84))
+          : (backend.windowPreset === "wide" ? Math.min(740, Math.round(Screen.desktopAvailableHeight * 0.88))
+          : Math.min(670, Math.round(Screen.desktopAvailableHeight * 0.84)))
+    minimumWidth: 480
+    minimumHeight: 340
     visible: true
     title: "Sapphire"
     color: bgBase
@@ -17,7 +22,7 @@ ApplicationWindow {
     Material.accent: activeAccent
     Material.roundedScale: Material.NotRounded
 
-    // Pure Black Monochrome + Live Omarchy Desktop Accent
+    // Pure Black Monochrome + Optional Omarchy Desktop Accent
     readonly property string uiFont: Qt.fontFamilies().indexOf("Noto Sans") !== -1
                                      ? "Noto Sans"
                                      : (Qt.fontFamilies().indexOf("Liberation Sans") !== -1 ? "Liberation Sans" : "sans-serif")
@@ -29,22 +34,23 @@ ApplicationWindow {
     readonly property color bgBase: "#050506"
     readonly property color bgElevated: "#0C0C0E"
     readonly property color bgCard: "#0C0C0E"
-    readonly property color bgHover: "#151518"
-    readonly property color bgCardHover: "#151518"
-    readonly property color ruleColor: "#1A1A1F"
-    readonly property color ruleStrong: "#2B2B32"
+    readonly property color bgHover: "#151519"
+    readonly property color bgCardHover: "#151519"
+    readonly property color ruleColor: "#1A1A20"
+    readonly property color ruleStrong: "#2A2A32"
     readonly property color inkPrimary: "#F5F5F7"
-    readonly property color inkSecondary: "#A2A2AC"
-    readonly property color inkMuted: "#65656F"
+    readonly property color inkSecondary: "#9A9AA6"
+    readonly property color inkMuted: "#5D5D67"
     readonly property color inkSafe: "#4ADE80"
     readonly property color inkWarn: "#FBBF24"
     readonly property color inkDanger: "#F87171"
     readonly property color activeAccent: backend.monochromeMode ? "#F5F5F7" : theme.accent
     readonly property color activeAccentFg: backend.monochromeMode ? "#000000" : (theme.accentForeground === "black" ? "#000000" : "#FFFFFF")
 
+    readonly property bool compactWindow: width < 920 || height < 560
     readonly property int uiRadius: 8
-    readonly property int uiPad: backend.uiDensity === "compact" ? 16 : (backend.uiDensity === "spacious" ? 26 : 20)
-    readonly property int uiRowH: backend.uiDensity === "compact" ? 54 : (backend.uiDensity === "spacious" ? 70 : 62)
+    readonly property int uiPad: compactWindow ? 12 : (backend.uiDensity === "compact" ? 14 : (backend.uiDensity === "spacious" ? 22 : 18))
+    readonly property int uiRowH: backend.uiDensity === "compact" ? 50 : (backend.uiDensity === "spacious" ? 64 : 56)
 
     property int currentTab: 0
     property bool helpVisible: false
@@ -59,9 +65,16 @@ ApplicationWindow {
         { idx: 2, key: "courses", label: qsTr("Courses") },
         { idx: 3, key: "study", label: qsTr("Study") },
         { idx: 4, key: "portal", label: qsTr("Portal") },
-        { idx: 5, key: "profile", label: qsTr("Profile") },
         { idx: 6, key: "blu", label: qsTr("Blu AI") }
     ]
+
+    function currentTabTitle() {
+        if (currentTab === 5) return qsTr("Profile");
+        for (var i = 0; i < navItems.length; i++) {
+            if (navItems[i].idx === currentTab) return navItems[i].label;
+        }
+        return "Sapphire";
+    }
 
     readonly property bool textInputFocused: activeFocusItem !== null && (
         activeFocusItem.toString().indexOf("TextField") !== -1 ||
@@ -191,10 +204,10 @@ ApplicationWindow {
             spacing: 0
 
             // =================================================================
-            // EPIC LAUNCHER STYLE LEFT SIDEBAR (214px, clean & breathable)
+            // SLIM MONOCHROME LEFT SIDEBAR
             // =================================================================
             Rectangle {
-                Layout.preferredWidth: 214
+                Layout.preferredWidth: (backend.compactSidebar || win.compactWindow) ? 166 : 190
                 Layout.fillHeight: true
                 color: win.bgVoid
 
@@ -207,13 +220,13 @@ ApplicationWindow {
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 4
+                    anchors.margins: 12
+                    spacing: 3
 
-                    // Clean Brand Header (small 16px baby blue stone + readable wordmark)
+                    // Brand Header (compact 16px sapphire gem + wordmark)
                     Item {
                         Layout.fillWidth: true
-                        height: 46
+                        height: 40
                         RowLayout {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
@@ -236,22 +249,22 @@ ApplicationWindow {
                                 text: "Sapphire"
                                 color: win.inkPrimary
                                 font.family: win.uiFont
-                                font.pixelSize: 16
+                                font.pixelSize: 15
                                 font.weight: Font.Bold
                             }
                         }
                     }
 
-                    Item { height: 6 }
+                    Item { height: 4 }
 
-                    // Primary Navigation
+                    // Primary Navigation (6 crisp destinations)
                     Repeater {
                         model: win.navItems
                         delegate: Rectangle {
                             required property var modelData
                             readonly property bool active: win.currentTab === modelData.idx
                             Layout.fillWidth: true
-                            height: 40
+                            height: 36
                             radius: 8
                             color: active ? win.bgCard : (navHover.hovered ? "#111114" : "transparent")
                             border.width: active ? 1 : 0
@@ -261,7 +274,7 @@ ApplicationWindow {
                             Rectangle {
                                 visible: active
                                 width: 3
-                                height: 18
+                                height: 16
                                 radius: 2
                                 anchors.left: parent.left
                                 anchors.leftMargin: 4
@@ -271,9 +284,9 @@ ApplicationWindow {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 14
-                                anchors.rightMargin: 12
-                                spacing: 11
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 10
+                                spacing: 10
 
                                 NavIcon {
                                     Layout.preferredWidth: 15
@@ -298,11 +311,11 @@ ApplicationWindow {
 
                     Item { Layout.fillHeight: true }
 
-                    // Live Focus Pill (only when active/paused)
+                    // Live Focus Pill (only when running or paused mid-block)
                     Rectangle {
                         visible: backend.focusRunning || backend.focusSecondsLeft !== backend.focusDurationMinutes * 60
                         Layout.fillWidth: true
-                        height: 38
+                        height: 34
                         radius: 8
                         color: win.bgCard
                         border.width: 1
@@ -310,13 +323,13 @@ ApplicationWindow {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
                             spacing: 8
                             Rectangle {
-                                width: 7
-                                height: 7
-                                radius: 4
+                                width: 6
+                                height: 6
+                                radius: 3
                                 color: backend.focusRunning ? win.inkSafe : win.inkMuted
                             }
                             Text {
@@ -341,50 +354,53 @@ ApplicationWindow {
                         TapHandler { onTapped: backend.startPauseFocus() }
                     }
 
-                    // Bottom Tools & Settings
                     Rectangle {
                         Layout.fillWidth: true
                         height: 1
                         color: win.ruleColor
                     }
 
-                    Item { height: 2 }
-
-                    BrutalButton {
-                        id: quickBtn
+                    // Student Profile Trigger Card (streamlined footer)
+                    Rectangle {
+                        readonly property bool profActive: win.currentTab === 5
                         Layout.fillWidth: true
-                        flat: true
-                        text: qsTr("Quick Actions  ▾")
-                        onClicked: quickMenu.open()
+                        height: 36
+                        radius: 8
+                        color: profActive ? win.bgCard : (profHover.hovered ? "#111114" : "transparent")
+                        border.width: profActive ? 1 : 0
+                        border.color: profActive ? win.ruleColor : "transparent"
 
-                        Menu {
-                            id: quickMenu
-                            y: -implicitHeight - 4
-                            width: 210
-                            background: Rectangle {
-                                color: win.bgCard
-                                border.width: 1
-                                border.color: win.ruleStrong
-                                radius: 8
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 10
+                            spacing: 10
+                            NavIcon {
+                                Layout.preferredWidth: 15
+                                Layout.preferredHeight: 15
+                                name: "profile"
+                                iconColor: parent.parent.profActive ? win.activeAccent : win.inkMuted
                             }
-                            MenuItem { text: qsTr("Ask Blu AI (B)"); onTriggered: bluDrawer.open() }
-                            MenuItem { text: qsTr("Sync Moodle Attendance"); onTriggered: { win.currentTab = 4; portalPane.syncAttendanceFromMoodle(); } }
-                            MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: win.ruleColor } }
-                            MenuItem { text: qsTr("Moodle"); onTriggered: win.openPortalService("moodle") }
-                            MenuItem { text: qsTr("Gmail"); onTriggered: win.openPortalService("gmail") }
-                            MenuItem { text: qsTr("Google Classroom"); onTriggered: win.openPortalService("classroom") }
-                            MenuItem { text: qsTr("Google Drive"); onTriggered: win.openPortalService("drive") }
-                            MenuItem { text: qsTr("Google Docs"); onTriggered: win.openPortalService("docs") }
-                            MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: win.ruleColor } }
-                            MenuItem { text: qsTr("Sync SICSR Timetable"); onTriggered: backend.syncSicsrTimetable() }
-                            MenuItem { text: qsTr("Test Fullscreen Alarm"); onTriggered: backend.triggerTestAlarm() }
-                            MenuItem { text: qsTr("Keyboard Shortcuts (?)"); onTriggered: win.helpVisible = true }
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: (backend.studentProfile && backend.studentProfile.name && String(backend.studentProfile.name).length > 0)
+                                      ? String(backend.studentProfile.name)
+                                      : qsTr("Profile")
+                                color: parent.parent.profActive ? win.inkPrimary : win.inkSecondary
+                                font.family: win.uiFont
+                                font.pixelSize: 13
+                                font.weight: parent.parent.profActive ? Font.DemiBold : Font.Medium
+                            }
                         }
+                        HoverHandler { id: profHover }
+                        TapHandler { onTapped: win.currentTab = 5 }
                     }
 
                     BrutalButton {
                         Layout.fillWidth: true
                         flat: true
+                        implicitHeight: 34
                         text: qsTr("Settings")
                         onClicked: win.portalsVisible = true
                     }
@@ -399,24 +415,24 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 spacing: 0
 
-                // Clean Top Header (56px, Epic-style search pill + Blu mascot pill + primary CTA)
+                // Slim Top Header (48px)
                 Rectangle {
                     Layout.fillWidth: true
-                    height: 56
+                    height: 48
                     color: win.bgBase
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.ruleColor }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: win.uiPad + 4
-                        anchors.rightMargin: win.uiPad + 4
+                        anchors.leftMargin: win.uiPad + 2
+                        anchors.rightMargin: win.uiPad + 2
                         spacing: 10
 
                         Text {
-                            text: win.navItems[win.currentTab] ? win.navItems[win.currentTab].label : "Sapphire"
+                            text: win.currentTabTitle()
                             color: win.inkPrimary
                             font.family: win.uiFont
-                            font.pixelSize: 19
+                            font.pixelSize: 17
                             font.weight: Font.Bold
                         }
 
@@ -424,9 +440,9 @@ ApplicationWindow {
 
                         // Interactive Blu Mascot Pill
                         Rectangle {
-                            width: bluPillRow.implicitWidth + 24
-                            height: 34
-                            radius: 17
+                            width: bluPillRow.implicitWidth + 20
+                            height: 30
+                            radius: 15
                             color: bluPillHover.hovered ? win.bgCardHover : win.bgCard
                             border.width: 1
                             border.color: backend.bluBusy ? "#38BDF8" : win.ruleColor
@@ -435,16 +451,17 @@ ApplicationWindow {
                             RowLayout {
                                 id: bluPillRow
                                 anchors.centerIn: parent
-                                spacing: 7
-                                BluOrb { orbSize: 20; mood: backend.bluStatusMood }
+                                spacing: 6
+                                BluOrb { orbSize: 18; mood: backend.bluStatusMood }
                                 Text {
-                                    text: backend.bluBusy ? qsTr("Blu thinking...") : qsTr("Ask Blu")
+                                    text: backend.bluBusy ? qsTr("Thinking...") : qsTr("Blu")
                                     color: win.inkPrimary
                                     font.family: win.uiFont
                                     font.pixelSize: 12
                                     font.weight: Font.Medium
                                 }
                                 Text {
+                                    visible: backend.showShortcutHints
                                     text: "B"
                                     color: win.inkMuted
                                     font.family: win.monoFont
@@ -455,11 +472,11 @@ ApplicationWindow {
                             TapHandler { onTapped: bluDrawer.open() }
                         }
 
-                        // Epic-style Search / Jump Pill
+                        // Compact Search / Jump Pill
                         Rectangle {
-                            width: 224
-                            height: 34
-                            radius: 17
+                            width: win.compactWindow ? 136 : 186
+                            height: 30
+                            radius: 15
                             color: searchHover.hovered ? win.bgCardHover : win.bgCard
                             border.width: 1
                             border.color: win.ruleColor
@@ -467,23 +484,24 @@ ApplicationWindow {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 13
-                                anchors.rightMargin: 13
-                                spacing: 8
+                                anchors.leftMargin: 11
+                                anchors.rightMargin: 11
+                                spacing: 7
                                 NavIcon {
-                                    Layout.preferredWidth: 13
-                                    Layout.preferredHeight: 13
+                                    Layout.preferredWidth: 12
+                                    Layout.preferredHeight: 12
                                     name: "search"
                                     iconColor: win.inkMuted
                                 }
                                 Text {
                                     Layout.fillWidth: true
-                                    text: qsTr("Search or jump")
+                                    text: qsTr("Search")
                                     color: win.inkSecondary
                                     font.family: win.uiFont
                                     font.pixelSize: 12
                                 }
                                 Text {
+                                    visible: backend.showShortcutHints && !win.compactWindow
                                     text: "Ctrl+K"
                                     color: win.inkMuted
                                     font.family: win.monoFont
@@ -494,16 +512,8 @@ ApplicationWindow {
                             TapHandler { onTapped: commandPalette.open() }
                         }
 
-                        BrutalButton {
-                            visible: backend.unreadMailCount > 0
-                            implicitHeight: 34
-                            text: qsTr("%1 unread").arg(backend.unreadMailCount)
-                            activeBorderColor: win.inkDanger
-                            onClicked: win.openPortalService("gmail")
-                        }
-
                         AccentButton {
-                            implicitHeight: 34
+                            implicitHeight: 30
                             text: qsTr("+ New")
                             onClicked: win.openQuickAdd()
                         }

@@ -250,14 +250,6 @@ Item {
                 }
 
                 Item { Layout.fillWidth: true }
-
-                Text {
-                    visible: root.studioMode === "notes" || root.studioMode === "split"
-                    text: qsTr("Tip: Q:/A: or :: creates flashcards")
-                    color: win.inkMuted
-                    font.family: win.uiFont
-                    font.pixelSize: 11
-                }
             }
         }
 
@@ -737,38 +729,6 @@ Item {
                                 wrapMode: Text.WordWrap
                                 font.pixelSize: 14
                                 lineHeight: 1.45
-                            }
-                        }
-
-                        // Micro Telemetry Line
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 26
-                            color: win.bgElevated
-                            Rectangle {
-                                anchors.top: parent.top
-                                width: parent.width
-                                height: 1
-                                color: win.ruleColor
-                            }
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 18
-                                anchors.rightMargin: 18
-                                Text {
-                                    text: qsTr("%n words", "", root.wordCount(bodyArea.text)) + " · " + bodyArea.text.length + " chars"
-                                    color: win.inkMuted
-                                    font.family: win.monoFont
-                                    font.pixelSize: 10
-                                }
-                                Item { Layout.fillWidth: true }
-                                Text {
-                                    text: "CTRL+S"
-                                    color: root.dirty ? win.activeAccent : win.inkMuted
-                                    font.family: win.monoFont
-                                    font.pixelSize: 10
-                                    font.bold: root.dirty
-                                }
                             }
                         }
                     }

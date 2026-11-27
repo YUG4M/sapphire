@@ -307,6 +307,17 @@ private slots:
             {"program", "BCA (Hons.)"}
         });
         QCOMPARE(backend.formatClockTime("14:30"), QString("2:30 PM"));
+        QCOMPARE(backend.monochromeMode(), true);
+        backend.setWindowPreset("compact");
+        backend.setCompactSidebar(true);
+        backend.setShowShortcutHints(false);
+        backend.setAttendanceWarnMargin(8);
+        backend.setFocusBreakMinutes(10);
+        backend.setBluPersonality("socratic");
+        backend.setAiTemperature(0.6);
+        backend.setBluMaxPdfPages(10);
+        backend.setDefaultSnoozeMinutes(15);
+
         Backend reloaded(dir.path());
         QCOMPARE(reloaded.uiDensity(), QString("spacious"));
         QCOMPARE(reloaded.use24HourClock(), false);
@@ -314,6 +325,14 @@ private slots:
         QCOMPARE(reloaded.quietHoursEnabled(), true);
         QCOMPARE(reloaded.alarmSoundProfile(), QString("pulse"));
         QCOMPARE(reloaded.alarmVolumePercent(), 65);
+        QCOMPARE(reloaded.windowPreset(), QString("compact"));
+        QCOMPARE(reloaded.compactSidebar(), true);
+        QCOMPARE(reloaded.showShortcutHints(), false);
+        QCOMPARE(reloaded.attendanceWarnMargin(), 8);
+        QCOMPARE(reloaded.focusBreakMinutes(), 10);
+        QCOMPARE(reloaded.bluPersonality(), QString("socratic"));
+        QCOMPARE(reloaded.bluMaxPdfPages(), 10);
+        QCOMPARE(reloaded.defaultSnoozeMinutes(), 15);
         QCOMPARE(reloaded.studentProfile().value("collegeName").toString(), QString("SICSR Pune"));
     }
 

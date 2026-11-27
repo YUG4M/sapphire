@@ -8,7 +8,8 @@ Popup {
     parent: Overlay.overlay
     modal: true
     focus: true
-    width: 560
+    width: Math.min(560, parent ? parent.width - 28 : 560)
+    height: Math.min(460, parent ? parent.height - 28 : 460)
     padding: 0
     enter: Transition {}
     exit: Transition {}
@@ -128,7 +129,7 @@ Popup {
     }
 
     ColumnLayout {
-        width: parent.width
+        anchors.fill: parent
         spacing: 0
 
         Rectangle {
@@ -192,7 +193,7 @@ Popup {
 
         ListView {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(400, count * 42)
+            Layout.fillHeight: true
             Layout.margins: 6
             clip: true
             model: palette.filteredEntries()

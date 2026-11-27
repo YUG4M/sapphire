@@ -64,6 +64,16 @@ class Backend : public QObject {
     Q_PROPERTY(QString quietHoursEnd READ quietHoursEnd WRITE setQuietHoursEnd NOTIFY settingsChanged)
     Q_PROPERTY(QString alarmSoundProfile READ alarmSoundProfile WRITE setAlarmSoundProfile NOTIFY settingsChanged)
     Q_PROPERTY(int alarmVolumePercent READ alarmVolumePercent WRITE setAlarmVolumePercent NOTIFY settingsChanged)
+    Q_PROPERTY(QString windowPreset READ windowPreset WRITE setWindowPreset NOTIFY settingsChanged)
+    Q_PROPERTY(bool compactSidebar READ compactSidebar WRITE setCompactSidebar NOTIFY settingsChanged)
+    Q_PROPERTY(bool showShortcutHints READ showShortcutHints WRITE setShowShortcutHints NOTIFY settingsChanged)
+    Q_PROPERTY(int attendanceWarnMargin READ attendanceWarnMargin WRITE setAttendanceWarnMargin NOTIFY settingsChanged)
+    Q_PROPERTY(int focusBreakMinutes READ focusBreakMinutes WRITE setFocusBreakMinutes NOTIFY settingsChanged)
+    Q_PROPERTY(QString moodleAttendanceUrl READ moodleAttendanceUrl WRITE setMoodleAttendanceUrl NOTIFY settingsChanged)
+    Q_PROPERTY(QString bluPersonality READ bluPersonality WRITE setBluPersonality NOTIFY settingsChanged)
+    Q_PROPERTY(double aiTemperature READ aiTemperature WRITE setAiTemperature NOTIFY settingsChanged)
+    Q_PROPERTY(int bluMaxPdfPages READ bluMaxPdfPages WRITE setBluMaxPdfPages NOTIFY settingsChanged)
+    Q_PROPERTY(int defaultSnoozeMinutes READ defaultSnoozeMinutes WRITE setDefaultSnoozeMinutes NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap studentProfile READ studentProfile NOTIFY settingsChanged)
     Q_PROPERTY(int totalStudyMinutes READ totalStudyMinutes NOTIFY dataChanged)
     Q_PROPERTY(double totalCredits READ totalCredits NOTIFY dataChanged)
@@ -194,6 +204,26 @@ public:
     void setAlarmSoundProfile(const QString &profile);
     int alarmVolumePercent() const { return m_alarmVolumePercent; }
     void setAlarmVolumePercent(int pct);
+    QString windowPreset() const { return m_windowPreset; }
+    void setWindowPreset(const QString &preset);
+    bool compactSidebar() const { return m_compactSidebar; }
+    void setCompactSidebar(bool compact);
+    bool showShortcutHints() const { return m_showShortcutHints; }
+    void setShowShortcutHints(bool show);
+    int attendanceWarnMargin() const { return m_attendanceWarnMargin; }
+    void setAttendanceWarnMargin(int pct);
+    int focusBreakMinutes() const { return m_focusBreakMinutes; }
+    void setFocusBreakMinutes(int mins);
+    QString moodleAttendanceUrl() const { return m_moodleAttendanceUrl; }
+    void setMoodleAttendanceUrl(const QString &url);
+    QString bluPersonality() const { return m_bluPersonality; }
+    void setBluPersonality(const QString &tone);
+    double aiTemperature() const { return m_aiTemperature; }
+    void setAiTemperature(double temp);
+    int bluMaxPdfPages() const { return m_bluMaxPdfPages; }
+    void setBluMaxPdfPages(int pages);
+    int defaultSnoozeMinutes() const { return m_defaultSnoozeMinutes; }
+    void setDefaultSnoozeMinutes(int mins);
     QVariantMap studentProfile() const { return m_studentProfile; }
     int totalStudyMinutes() const;
     double totalCredits() const;
@@ -567,7 +597,7 @@ private:
     bool m_notificationsEnabled = true;
     bool m_alarmSoundEnabled = true;
     bool m_alarmTakeoverEnabled = true;
-    bool m_monochromeMode = false;
+    bool m_monochromeMode = true;
     int m_dailyStudyGoalMinutes = 120;
     QString m_goalReminderTime = "20:00";
     QStringList m_sicsrBatches;
@@ -589,6 +619,16 @@ private:
     QString m_quietHoursEnd = "07:00";
     QString m_alarmSoundProfile = "chime";
     int m_alarmVolumePercent = 85;
+    QString m_windowPreset = "balanced";
+    bool m_compactSidebar = false;
+    bool m_showShortcutHints = true;
+    int m_attendanceWarnMargin = 5;
+    int m_focusBreakMinutes = 5;
+    QString m_moodleAttendanceUrl = "https://lms.sicsr.ac.in/mod/attendance/view.php?mode=2&sesscourses=all&id=10139&view=5";
+    QString m_bluPersonality = "coach";
+    double m_aiTemperature = 0.3;
+    int m_bluMaxPdfPages = 6;
+    int m_defaultSnoozeMinutes = 5;
     QVariantMap m_studentProfile;
     QString m_mailDigest;
     QString m_mailLastSyncedIso;

@@ -9,7 +9,7 @@ Item {
     property bool webLoaded: false
     property bool popupOpen: false
     property bool pendingAttendanceSync: false
-    readonly property string moodleAttendanceUrl: "https://lms.sicsr.ac.in/mod/attendance/view.php?mode=2&sesscourses=all&id=10139&view=5"
+    readonly property string moodleAttendanceUrl: backend.moodleAttendanceUrl || "https://lms.sicsr.ac.in/mod/attendance/view.php?mode=2&sesscourses=all&id=10139&view=5"
 
     function openService(key, overrideUrl) {
         activePortal = key;

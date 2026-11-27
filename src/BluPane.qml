@@ -54,9 +54,9 @@ Item {
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 3
+                    spacing: 2
                     Text {
-                        text: qsTr("Blu · Course Teacher & Schedule Optimizer")
+                        text: qsTr("Blu")
                         color: win.inkPrimary
                         font.family: win.uiFont
                         font.pixelSize: 16
@@ -69,9 +69,9 @@ Item {
                         font.family: win.uiFont
                         font.pixelSize: 12
                         text: backend.lmsAttendanceLastSynced.length > 0
-                              ? qsTr("Moodle Attendance synced · %1 courses · %2 notes · %3 PDFs/docs active")
+                              ? qsTr("%1 courses · %2 notes · %3 docs synced")
                                     .arg(backend.courses.length).arg(backend.notes.length).arg(backend.documents.length)
-                              : qsTr("Click Sync Attendance to pull official LMS percentages, or ask Blu about any course.")
+                              : qsTr("Course mentor, coursework brief & schedule optimizer")
                     }
                 }
 

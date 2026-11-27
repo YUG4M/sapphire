@@ -140,8 +140,8 @@ Item {
         // Top 3 Spacious Metric Cards
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 106
-            spacing: 14
+            Layout.preferredHeight: 88
+            spacing: 12
 
             // Card 1: Next Class
             Rectangle {
@@ -963,8 +963,9 @@ Item {
         modal: true
         focus: true
         anchors.centerIn: parent
-        width: 400
-        padding: 24
+        width: Math.min(400, parent ? parent.width - 28 : 400)
+        height: Math.min(340, parent ? parent.height - 28 : 340)
+        padding: 20
         enter: Transition {}
         exit: Transition {}
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -1041,8 +1042,8 @@ Item {
         modal: true
         focus: true
         anchors.centerIn: parent
-        width: 420
-        padding: 24
+        width: Math.min(420, parent ? parent.width - 28 : 420)
+        padding: 20
         enter: Transition {}
         exit: Transition {}
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -1103,8 +1104,8 @@ Item {
         modal: true
         focus: true
         anchors.centerIn: parent
-        width: 540
-        padding: 24
+        width: Math.min(540, parent ? parent.width - 28 : 540)
+        padding: 20
         enter: Transition {}
         exit: Transition {}
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside

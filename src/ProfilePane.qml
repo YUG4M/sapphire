@@ -434,9 +434,9 @@ Item {
         modal: true
         focus: true
         anchors.centerIn: parent
-        width: 540
-        height: Math.min(620, parent ? parent.height - 48 : 600)
-        padding: 22
+        width: Math.min(540, parent ? parent.width - 28 : 540)
+        height: Math.min(540, parent ? parent.height - 28 : 540)
+        padding: 20
         enter: Transition {}
         exit: Transition {}
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
