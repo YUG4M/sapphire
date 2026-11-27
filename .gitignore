@@ -1,0 +1,9 @@
+/build/
+/pkgbuild/pkg/
+/pkgbuild/src/
+*.pkg.tar.*
+*.o
+*.stash
+moc_*
+qrc_*
+Makefile*

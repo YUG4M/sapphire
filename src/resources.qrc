@@ -1,0 +1,28 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="AccentButton.qml">AccentButton.qml</file>
+        <file alias="BrutalButton.qml">BrutalButton.qml</file>
+        <file alias="BrutalDropdown.qml">BrutalDropdown.qml</file>
+        <file alias="BrutalField.qml">BrutalField.qml</file>
+        <file alias="BrutalSlider.qml">BrutalSlider.qml</file>
+        <file alias="BrutalSwitch.qml">BrutalSwitch.qml</file>
+        <file alias="TodayPane.qml">TodayPane.qml</file>
+        <file alias="TimetablePane.qml">TimetablePane.qml</file>
+        <file alias="CoursesPane.qml">CoursesPane.qml</file>
+        <file alias="StudyStudioPane.qml">StudyStudioPane.qml</file>
+        <file alias="PortalPane.qml">PortalPane.qml</file>
+        <file alias="ProfilePane.qml">ProfilePane.qml</file>
+        <file alias="ActionModal.qml">ActionModal.qml</file>
+        <file alias="AlarmModal.qml">AlarmModal.qml</file>
+        <file alias="CommandPalette.qml">CommandPalette.qml</file>
+        <file alias="PortalSettingsModal.qml">PortalSettingsModal.qml</file>
+        <file alias="ShortcutHelp.qml">ShortcutHelp.qml</file>
+        <file alias="skill.md">skill.md</file>
+        <file alias="sapphire.png">sapphire.png</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+        <file alias="i18n/es.json">i18n/es.json</file>
+        <file alias="i18n/ar.json">i18n/ar.json</file>
+    </qresource>
+</RCC>

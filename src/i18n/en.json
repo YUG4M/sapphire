@@ -1,0 +1,68 @@
+{
+  "%n courses": { "one": "%n course", "other": "%n courses" },
+  "%n overdue": { "one": "%n overdue", "other": "%n overdue" },
+  "%n classes": { "one": "%n class", "other": "%n classes" },
+  "%n SLOTS": { "one": "%n SLOT", "other": "%n SLOTS" },
+  "Synced %n emails from Gmail.": {
+    "one": "Synced %n email from Gmail.",
+    "other": "Synced %n emails from Gmail."
+  },
+  "%n inbox messages synced — no urgent academic deadlines detected.": {
+    "one": "%n inbox message synced — no urgent academic deadlines detected.",
+    "other": "%n inbox messages synced — no urgent academic deadlines detected."
+  },
+  "%n min left": { "one": "%n min left", "other": "%n min left" },
+  "in %n min": { "one": "in %n min", "other": "in %n min" },
+  "%n days": { "one": "%n day", "other": "%n days" },
+  "%n days ago": { "one": "%n day ago", "other": "%n days ago" },
+  "Need %n": { "one": "Need %n", "other": "Need %n" },
+  "Skip %n": { "one": "Skip %n", "other": "Skip %n" },
+  "%1% (%2/%3) — Attend next %n classes to recover.": {
+    "one": "%1% (%2/%3) — Attend next %n class to recover.",
+    "other": "%1% (%2/%3) — Attend next %n classes to recover."
+  },
+  "%1% (%2/%3) — Safe to skip %n classes.": {
+    "one": "%1% (%2/%3) — Safe to skip %n class.",
+    "other": "%1% (%2/%3) — Safe to skip %n classes."
+  },
+  "Imported %n calendar items.": {
+    "one": "Imported %n calendar item.",
+    "other": "Imported %n calendar items."
+  },
+  "Class in %n min": { "one": "Class in %n min", "other": "Class in %n min" },
+  "Reminders will fire %n min before class.": {
+    "one": "Reminders will fire %n min before class.",
+    "other": "Reminders will fire %n min before class."
+  },
+  "%n overdue tasks": { "one": "%n overdue task", "other": "%n overdue tasks" },
+  "%n words": { "one": "%n word", "other": "%n words" },
+  "%n notes": { "one": "%n note", "other": "%n notes" },
+  "%n units tracked": { "one": "%n unit tracked", "other": "%n units tracked" },
+  "%n due today": { "one": "%n due today", "other": "%n due today" },
+  "%nD STREAK": { "one": "%nD STREAK", "other": "%nD STREAK" },
+  "%n min remaining to hit today's target.": {
+    "one": "%n min remaining to hit today's target.",
+    "other": "%n min remaining to hit today's target."
+  },
+  "Snoozed for %n min.": { "one": "Snoozed for %n min.", "other": "Snoozed for %n min." },
+  "Indexed %n items from folder.": {
+    "one": "Indexed %n item from folder.",
+    "other": "Indexed %n items from folder."
+  },
+  "Added %n syllabus units.": {
+    "one": "Added %n syllabus unit.",
+    "other": "Added %n syllabus units."
+  },
+  "Loaded %n SICSR batches.": {
+    "one": "Loaded %n SICSR batch.",
+    "other": "Loaded %n SICSR batches."
+  },
+  "Synced %n items from SICSR timetable.": {
+    "one": "Synced %n item from SICSR timetable.",
+    "other": "Synced %n items from SICSR timetable."
+  },
+  "Synced %n items from Moodle session.": {
+    "one": "Synced %n item from Moodle session.",
+    "other": "Synced %n items from Moodle session."
+  }
+}

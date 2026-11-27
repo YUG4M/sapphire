@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Sapphire
+Name[da]=Sapphire
+Name[es]=Sapphire
+Name[ar]=Sapphire
+Comment=College cockpit for timetables, attendance, deadlines, notes, and Moodle
+Comment[da]=Studiecockpit til skemaer, fremmøde, afleveringer, noter og Moodle
+Comment[es]=Panel universitario para horarios, asistencia, entregas, notas y Moodle
+Comment[ar]=لوحة جامعية للجداول والحضور والمواعيد النهائية والملاحظات ومودل
+Exec=sapphire %f
+Icon=sapphire
+Terminal=false
+Categories=Education;Office;Utility;
+StartupWMClass=sapphire

@@ -1,0 +1,3914 @@
+#include "backend.h"
+
+#include "filepicker.h"
+
+#include <QDesktopServices>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QJsonDocument>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTime>
+#include <QUrl>
+#include <QUuid>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+constexpr int kMaxUndoSnapshots = 50;
+
+bool writeAtomicJson(const QString &path, const QJsonObject &obj, QString *error) {
+    QFileInfo info(path);
+    QDir().mkpath(info.absolutePath());
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    file.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+QDateTime parseDueIso(const QString &iso) {
+    if (iso.isEmpty())
+        return {};
+    if (iso.size() == 10) {
+        const QDate d = QDate::fromString(iso, Qt::ISODate);
+        return d.isValid() ? QDateTime(d, QTime(23, 59)) : QDateTime();
+    }
+    return QDateTime::fromString(iso, Qt::ISODate);
+}
+
+QDateTime parseIcsDateTime(const QString &raw) {
+    QString clean = raw.trimmed();
+    const bool utc = clean.endsWith('Z');
+    if (utc)
+        clean.chop(1);
+    if (clean.size() == 8) {
+        const QDate d = QDate::fromString(clean, "yyyyMMdd");
+        return d.isValid() ? QDateTime(d, QTime(23, 59)) : QDateTime();
+    }
+    QDateTime dt = QDateTime::fromString(clean, "yyyyMMdd'T'HHmmss");
+    if (!dt.isValid())
+        dt = QDateTime::fromString(clean, "yyyyMMdd'T'HHmm");
+    if (!dt.isValid())
+        return {};
+    if (utc) {
+        dt.setTimeZone(QTimeZone::utc());
+        return dt.toLocalTime();
+    }
+    return dt;
+}
+
+QString unescapeIcsText(QString text) {
+    text.replace("\\n", "\n");
+    text.replace("\\,", ",");
+    text.replace("\\;", ";");
+    text.replace("\\\\", "\\");
+    return text.trimmed();
+}
+
+bool isAllowedExternalScheme(const QUrl &url) {
+    const QString scheme = url.scheme().toLower();
+    return scheme == "http" || scheme == "https" || scheme == "mailto";
+}
+
+QString pickCoursePaletteColor(int index) {
+    static const QStringList palette = {
+        "#60A5FA", "#34D399", "#F472B6", "#FBBF24", "#A78BFA", "#38BDF8", "#FB7185", "#4ADE80"
+    };
+    return palette.at(index % palette.size());
+}
+
+QString defaultFolderForKind(const QString &kind) {
+    const QString k = kind.trimmed().toLower();
+    if (k.contains("paper") || k.contains("pyq") || k.contains("exam"))
+        return "Past Papers";
+    if (k.contains("syllabus"))
+        return "Syllabus";
+    if (k.contains("slide") || k.contains("lecture"))
+        return "Slides";
+    if (k.contains("link"))
+        return "Links";
+    return "General";
+}
+}  // namespace
+
+Backend::Backend(const QString &dataDir, FilePicker *picker, const QString &notifyBinary,
+                 QObject *parent, const QString &playBinary)
+    : QObject(parent),
+      m_dataDir(dataDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/sapphire" : dataDir),
+      m_picker(picker),
+      m_notifyBinary(notifyBinary.isEmpty() ? QStandardPaths::findExecutable("notify-send") : notifyBinary),
+      m_alarmPlayer(m_dataDir, playBinary) {
+    m_semesterName = tr("Current Semester");
+    m_focusTimer.setInterval(1000);
+    connect(&m_focusTimer, &QTimer::timeout, this, [this] {
+        if (!m_focusRunning)
+            return;
+        if (m_focusSecondsLeft > 0) {
+            --m_focusSecondsLeft;
+            emit focusChanged();
+        }
+        if (m_focusSecondsLeft == 0) {
+            m_focusRunning = false;
+            m_focusTimer.stop();
+            logStudySession(m_focusCourseId, m_focusDurationMinutes);
+            emit focusChanged();
+            const Course *c = findCourse(m_focusCourseId);
+            const QString label = c ? c->code : tr("Study block");
+            triggerAlarmOverlay("focus-done",
+                                tr("Focus complete"),
+                                tr("%1 (%2 min) finished. Take a short break.").arg(label).arg(m_focusDurationMinutes),
+                                "focus",
+                                m_alarmSoundEnabled);
+            setStatus(tr("Focus session complete."));
+        }
+    });
+
+    m_refreshTimer.setInterval(10 * 1000);
+    connect(&m_refreshTimer, &QTimer::timeout, this, [this] {
+        rebuildDerivedState();
+        if (m_notificationsEnabled)
+            checkAndNotify();
+    });
+    m_refreshTimer.start();
+
+    m_alarmChimeTimer.setInterval(2400);
+    connect(&m_alarmChimeTimer, &QTimer::timeout, this, [this] {
+        if (!hasActiveAlarm() || !m_alarmSoundEnabled) {
+            m_alarmChimeTimer.stop();
+            return;
+        }
+        m_alarmPlayer.playChime();
+    });
+
+    loadFromDisk();
+}
+
+QString Backend::dataFilePath() const {
+    return m_dataDir + "/data.json";
+}
+
+void Backend::setCurrentDateTimeForTesting(const QDateTime &dt) {
+    m_testNow = dt;
+    rebuildDerivedState();
+}
+
+QDateTime Backend::now() const {
+    return m_testNow.isValid() ? m_testNow : QDateTime::currentDateTime();
+}
+
+QString Backend::makeId() {
+    return QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+}
+
+int Backend::safeSkipCount(int attended, int total, int minPct) {
+    if (total <= 0 || minPct <= 0)
+        return 0;
+    const double threshold = std::clamp(minPct, 1, 100) / 100.0;
+    const double current = static_cast<double>(attended) / total;
+    if (current + 1e-9 < threshold)
+        return 0;
+    return std::max(0, static_cast<int>(std::floor(attended / threshold - total + 1e-9)));
+}
+
+int Backend::mustAttendCount(int attended, int total, int minPct) {
+    if (total <= 0 || minPct <= 0)
+        return 0;
+    const double threshold = std::clamp(minPct, 1, 100) / 100.0;
+    const double current = static_cast<double>(attended) / total;
+    if (current + 1e-9 >= threshold)
+        return 0;
+    if (minPct >= 100)
+        return -1;
+    return std::max(0, static_cast<int>(std::ceil((threshold * total - attended) / (1.0 - threshold) - 1e-9)));
+}
+
+const Backend::Course *Backend::findCourse(const QString &id) const {
+    for (const auto &c : m_courses)
+        if (c.id == id)
+            return &c;
+    return nullptr;
+}
+
+Backend::Course *Backend::findCourseMutable(const QString &id) {
+    for (auto &c : m_courses)
+        if (c.id == id)
+            return &c;
+    return nullptr;
+}
+
+void Backend::setStatus(const QString &message) {
+    m_errorMessage.clear();
+    m_statusMessage = message;
+    emit feedbackChanged();
+}
+
+void Backend::setError(const QString &message) {
+    m_statusMessage.clear();
+    m_errorMessage = message;
+    emit feedbackChanged();
+}
+
+void Backend::clearFeedback() {
+    if (m_statusMessage.isEmpty() && m_errorMessage.isEmpty())
+        return;
+    m_statusMessage.clear();
+    m_errorMessage.clear();
+    emit feedbackChanged();
+}
+
+void Backend::setMoodleUrl(const QString &url) {
+    if (m_moodleUrl == url.trimmed())
+        return;
+    m_moodleUrl = url.trimmed();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setMoodleFeedUrl(const QString &url) {
+    if (m_moodleFeedUrl == url.trimmed())
+        return;
+    m_moodleFeedUrl = url.trimmed();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setMailUrl(const QString &url) {
+    if (m_mailUrl == url.trimmed())
+        return;
+    m_mailUrl = url.trimmed();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setClassroomUrl(const QString &url) {
+    if (m_classroomUrl == url.trimmed())
+        return;
+    m_classroomUrl = url.trimmed();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setDriveUrl(const QString &url) {
+    if (m_driveUrl == url.trimmed())
+        return;
+    m_driveUrl = url.trimmed();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setDocsUrl(const QString &url) {
+    if (m_docsUrl == url.trimmed())
+        return;
+    m_docsUrl = url.trimmed();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setSemesterName(const QString &name) {
+    const QString cleaned = name.trimmed().isEmpty() ? tr("Current Semester") : name.trimmed();
+    if (m_semesterName == cleaned)
+        return;
+    m_semesterName = cleaned;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setNotifyLeadMinutes(int minutes) {
+    const int clamped = std::clamp(minutes, 1, 120);
+    if (m_notifyLeadMinutes == clamped)
+        return;
+    m_notifyLeadMinutes = clamped;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setNotificationsEnabled(bool enabled) {
+    if (m_notificationsEnabled == enabled)
+        return;
+    m_notificationsEnabled = enabled;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAlarmSoundEnabled(bool enabled) {
+    if (m_alarmSoundEnabled == enabled)
+        return;
+    m_alarmSoundEnabled = enabled;
+    if (!enabled)
+        m_alarmChimeTimer.stop();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAlarmTakeoverEnabled(bool enabled) {
+    if (m_alarmTakeoverEnabled == enabled)
+        return;
+    m_alarmTakeoverEnabled = enabled;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setMonochromeMode(bool mono) {
+    if (m_monochromeMode == mono)
+        return;
+    m_monochromeMode = mono;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setDailyStudyGoalMinutes(int minutes) {
+    const int clamped = std::clamp(minutes, 15, 720);
+    if (m_dailyStudyGoalMinutes == clamped)
+        return;
+    m_dailyStudyGoalMinutes = clamped;
+    saveToDisk();
+    emit settingsChanged();
+    emit dataChanged();
+}
+
+void Backend::setGoalReminderTime(const QString &hhmm) {
+    const QString cleaned = hhmm.trimmed();
+    if (m_goalReminderTime == cleaned)
+        return;
+    m_goalReminderTime = cleaned;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setSicsrBatches(const QStringList &batches) {
+    if (m_sicsrBatches == batches)
+        return;
+    m_sicsrBatches = batches;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setSicsrSyncRange(const QString &range) {
+    const QString r = (range == "week" || range == "semester" || range == "latest") ? range : "latest";
+    if (m_sicsrSyncRange == r)
+        return;
+    m_sicsrSyncRange = r;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAiProvider(const QString &provider) {
+    const QString p = (provider.trimmed().toLower() == "openai") ? "openai" : "gemini";
+    if (m_aiProvider == p)
+        return;
+    m_aiProvider = p;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAiApiKey(const QString &key) {
+    const QString k = key.trimmed();
+    if (m_aiApiKey == k)
+        return;
+    m_aiApiKey = k;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAiEndpoint(const QString &endpoint) {
+    const QString e = endpoint.trimmed();
+    if (m_aiEndpoint == e)
+        return;
+    m_aiEndpoint = e;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAiModel(const QString &model) {
+    const QString m = model.trimmed();
+    if (m_aiModel == m)
+        return;
+    m_aiModel = m;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAiSummaryStyle(const QString &style) {
+    const QString s = (style == "terse" || style == "detailed") ? style : "action";
+    if (m_aiSummaryStyle == s)
+        return;
+    m_aiSummaryStyle = s;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setUiDensity(const QString &density) {
+    const QString d = (density == "compact" || density == "spacious") ? density : "balanced";
+    if (m_uiDensity == d)
+        return;
+    m_uiDensity = d;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setUse24HourClock(bool use24) {
+    if (m_use24HourClock == use24)
+        return;
+    m_use24HourClock = use24;
+    saveToDisk();
+    emit settingsChanged();
+    rebuildDerivedState();
+}
+
+void Backend::setDefaultMinAttendance(int pct) {
+    const int c = std::clamp(pct, 50, 95);
+    if (m_defaultMinAttendance == c)
+        return;
+    m_defaultMinAttendance = c;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setDefaultFocusMinutes(int mins) {
+    const int c = std::clamp(mins, 5, 120);
+    if (m_defaultFocusMinutes == c)
+        return;
+    m_defaultFocusMinutes = c;
+    if (!m_focusRunning) {
+        m_focusDurationMinutes = c;
+        m_focusSecondsLeft = c * 60;
+        emit focusChanged();
+    }
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAutoExtractPortal(bool enabled) {
+    if (m_autoExtractPortal == enabled)
+        return;
+    m_autoExtractPortal = enabled;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAlarmLoopMs(int ms) {
+    const int c = std::clamp(ms, 1500, 6000);
+    if (m_alarmLoopMs == c)
+        return;
+    m_alarmLoopMs = c;
+    m_alarmChimeTimer.setInterval(c);
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setQuietHoursEnabled(bool enabled) {
+    if (m_quietHoursEnabled == enabled)
+        return;
+    m_quietHoursEnabled = enabled;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setQuietHoursStart(const QString &hhmm) {
+    const QString cleaned = hhmm.trimmed();
+    if (m_quietHoursStart == cleaned)
+        return;
+    m_quietHoursStart = cleaned;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setQuietHoursEnd(const QString &hhmm) {
+    const QString cleaned = hhmm.trimmed();
+    if (m_quietHoursEnd == cleaned)
+        return;
+    m_quietHoursEnd = cleaned;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAlarmSoundProfile(const QString &profile) {
+    const QString p = AlarmPlayer::availableProfiles().contains(profile) ? profile : QStringLiteral("chime");
+    if (m_alarmSoundProfile == p)
+        return;
+    m_alarmSoundProfile = p;
+    m_alarmPlayer.setSoundProfile(p);
+    m_alarmPlayer.ensureChimeFile(true);
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setAlarmVolumePercent(int pct) {
+    const int c = std::clamp(pct, 20, 100);
+    if (m_alarmVolumePercent == c)
+        return;
+    m_alarmVolumePercent = c;
+    m_alarmPlayer.setVolume(c / 100.0);
+    m_alarmPlayer.ensureChimeFile(true);
+    saveToDisk();
+    emit settingsChanged();
+}
+
+int Backend::totalStudyMinutes() const {
+    int sum = 0;
+    for (const auto &ss : m_studySessions)
+        sum += ss.minutes;
+    return sum;
+}
+
+double Backend::totalCredits() const {
+    double sum = 0.0;
+    for (const auto &c : m_courses)
+        sum += c.credits;
+    return sum;
+}
+
+void Backend::previewAlarmSound(const QString &profileOverride) {
+    if (!profileOverride.isEmpty())
+        setAlarmSoundProfile(profileOverride);
+    m_alarmPlayer.setSoundProfile(m_alarmSoundProfile);
+    m_alarmPlayer.setVolume(m_alarmVolumePercent / 100.0);
+    m_alarmPlayer.ensureChimeFile(true);
+    if (!m_alarmPlayer.playChime())
+        setStatus(tr("Audio player (pw-play / paplay) unavailable in this environment."));
+    else
+        setStatus(tr("Previewing %1 alarm sound.").arg(m_alarmSoundProfile.toUpper()));
+}
+
+void Backend::updateStudentProfile(const QVariantMap &profile) {
+    QVariantMap next = m_studentProfile;
+    const QStringList keys = {
+        "name", "rollNo", "email", "phone", "bio",
+        "collegeName", "program", "batch", "campus", "academicYear", "mentor"
+    };
+    for (const QString &k : keys) {
+        if (profile.contains(k))
+            next[k] = profile.value(k).toString().trimmed();
+    }
+    m_studentProfile = next;
+    if (!next.value("batch").toString().isEmpty() && !next.value("academicYear").toString().isEmpty()) {
+        // Keep semester label synced if user wants, or preserve manual semesterName
+    }
+    saveToDisk();
+    emit settingsChanged();
+    setStatus(tr("Updated student & college profile."));
+}
+
+void Backend::exportProfileSummary() {
+    if (!m_picker) {
+        setError(tr("File picker is unavailable."));
+        return;
+    }
+    const QString name = m_studentProfile.value("name", "Student").toString();
+    const QString college = m_studentProfile.value("collegeName", "College").toString();
+    QString md;
+    md += QStringLiteral("# %1 — Academic Profile\n\n").arg(name.isEmpty() ? QStringLiteral("Sapphire Profile") : name);
+    md += QStringLiteral("- **Institution:** %1\n").arg(college);
+    md += QStringLiteral("- **Program / Batch:** %1 %2\n").arg(m_studentProfile.value("program").toString(), m_studentProfile.value("batch").toString());
+    md += QStringLiteral("- **PRN / Roll No:** %1\n").arg(m_studentProfile.value("rollNo").toString());
+    md += QStringLiteral("- **Email:** %1\n").arg(m_studentProfile.value("email").toString());
+    md += QStringLiteral("- **Semester:** %1\n\n").arg(m_semesterName);
+    md += QStringLiteral("## Academic Telemetry\n");
+    md += QStringLiteral("- **Overall Attendance:** %1% (Target %2%)\n").arg(QString::number(m_overallAttendance, 'f', 1)).arg(m_defaultMinAttendance);
+    md += QStringLiteral("- **Courses Enrolled:** %1 (%2 credits)\n").arg(m_courses.size()).arg(QString::number(totalCredits(), 'f', 1));
+    if (m_weightedAverage >= 0)
+        md += QStringLiteral("- **Weighted Average:** %1%\n").arg(QString::number(m_weightedAverage, 'f', 1));
+    md += QStringLiteral("- **Syllabus Completed:** %1%\n").arg(QString::number(m_overallSyllabusPercent, 'f', 0));
+    md += QStringLiteral("- **Total Study Logged:** %1 min (%2 day streak)\n").arg(totalStudyMinutes()).arg(m_studyStreakDays);
+
+    m_picker->saveFile(tr("Export Academic Profile"), "sapphire-profile.md", tr("Markdown (*.md)"), "*.md",
+                       [this, md](const QString &path, const QString &err) {
+                           if (!err.isEmpty()) { setError(err); return; }
+                           if (path.isEmpty()) return;
+                           QSaveFile out(path);
+                           if (!out.open(QIODevice::WriteOnly)) { setError(out.errorString()); return; }
+                           out.write(md.toUtf8());
+                           if (!out.commit()) { setError(out.errorString()); return; }
+                           setStatus(tr("Exported profile summary to %1.").arg(QFileInfo(path).fileName()));
+                       });
+}
+
+double Backend::dailyGoalProgress() const {
+    if (m_dailyStudyGoalMinutes <= 0)
+        return 1.0;
+    return std::min(1.0, static_cast<double>(focusMinutesToday()) / m_dailyStudyGoalMinutes);
+}
+
+QJsonObject Backend::exportSnapshot() const {
+    QJsonObject settings;
+    settings["moodleUrl"] = m_moodleUrl;
+    settings["moodleFeedUrl"] = m_moodleFeedUrl;
+    settings["mailUrl"] = m_mailUrl;
+    settings["classroomUrl"] = m_classroomUrl;
+    settings["driveUrl"] = m_driveUrl;
+    settings["docsUrl"] = m_docsUrl;
+    settings["semesterName"] = m_semesterName;
+    settings["notifyLeadMinutes"] = m_notifyLeadMinutes;
+    settings["notificationsEnabled"] = m_notificationsEnabled;
+    settings["alarmSoundEnabled"] = m_alarmSoundEnabled;
+    settings["alarmTakeoverEnabled"] = m_alarmTakeoverEnabled;
+    settings["monochromeMode"] = m_monochromeMode;
+    settings["dailyStudyGoalMinutes"] = m_dailyStudyGoalMinutes;
+    settings["goalReminderTime"] = m_goalReminderTime;
+    settings["sicsrBatches"] = QJsonArray::fromStringList(m_sicsrBatches);
+    settings["sicsrSyncRange"] = m_sicsrSyncRange;
+    settings["sicsrAvailableBatches"] = QJsonArray::fromVariantList(m_sicsrAvailableBatches);
+    settings["aiProvider"] = m_aiProvider;
+    settings["aiApiKey"] = m_aiApiKey;
+    settings["aiEndpoint"] = m_aiEndpoint;
+    settings["aiModel"] = m_aiModel;
+    settings["aiSummaryStyle"] = m_aiSummaryStyle;
+    settings["uiDensity"] = m_uiDensity;
+    settings["use24HourClock"] = m_use24HourClock;
+    settings["defaultMinAttendance"] = m_defaultMinAttendance;
+    settings["defaultFocusMinutes"] = m_defaultFocusMinutes;
+    settings["autoExtractPortal"] = m_autoExtractPortal;
+    settings["alarmLoopMs"] = m_alarmLoopMs;
+    settings["quietHoursEnabled"] = m_quietHoursEnabled;
+    settings["quietHoursStart"] = m_quietHoursStart;
+    settings["quietHoursEnd"] = m_quietHoursEnd;
+    settings["alarmSoundProfile"] = m_alarmSoundProfile;
+    settings["alarmVolumePercent"] = m_alarmVolumePercent;
+    settings["studentProfile"] = QJsonObject::fromVariantMap(m_studentProfile);
+    settings["mailDigest"] = m_mailDigest;
+    settings["mailLastSyncedIso"] = m_mailLastSyncedIso;
+    settings["focusDate"] = m_focusDate;
+    settings["focusMinutesToday"] = m_focusMinutesToday;
+    settings["focusCourseId"] = m_focusCourseId;
+
+    QJsonArray coursesArr;
+    for (const auto &c : m_courses) {
+        QJsonObject o;
+        o["id"] = c.id;
+        o["code"] = c.code;
+        o["name"] = c.name;
+        o["instructor"] = c.instructor;
+        o["instructorEmail"] = c.instructorEmail;
+        o["room"] = c.room;
+        o["color"] = c.color;
+        o["credits"] = c.credits;
+        o["attended"] = c.attended;
+        o["totalClasses"] = c.totalClasses;
+        o["minAttendance"] = c.minAttendance;
+        o["gradePercent"] = c.gradePercent;
+        o["moodleCourseUrl"] = c.moodleCourseUrl;
+        coursesArr.append(o);
+    }
+
+    QJsonArray slotsArr;
+    for (const auto &s : m_slots) {
+        QJsonObject o;
+        o["id"] = s.id;
+        o["courseId"] = s.courseId;
+        o["dayOfWeek"] = s.dayOfWeek;
+        o["startTime"] = s.startTime;
+        o["endTime"] = s.endTime;
+        o["room"] = s.room;
+        o["kind"] = s.kind;
+        o["lastMarkedDate"] = s.lastMarkedDate;
+        o["lastMarkedStatus"] = s.lastMarkedStatus;
+        slotsArr.append(o);
+    }
+
+    QJsonArray tasksArr;
+    for (const auto &t : m_tasks) {
+        QJsonObject o;
+        o["id"] = t.id;
+        o["courseId"] = t.courseId;
+        o["title"] = t.title;
+        o["kind"] = t.kind;
+        o["dueIso"] = t.dueIso;
+        o["completed"] = t.completed;
+        o["url"] = t.url;
+        o["notes"] = t.notes;
+        o["uid"] = t.uid;
+        tasksArr.append(o);
+    }
+
+    QJsonArray docsArr;
+    for (const auto &d : m_documents) {
+        QJsonObject o;
+        o["id"] = d.id;
+        o["courseId"] = d.courseId;
+        o["title"] = d.title;
+        o["pathOrUrl"] = d.pathOrUrl;
+        o["kind"] = d.kind;
+        o["folder"] = d.folder;
+        o["examTerm"] = d.examTerm;
+        o["addedIso"] = d.addedIso;
+        docsArr.append(o);
+    }
+
+    QJsonArray notesArr;
+    for (const auto &n : m_notes) {
+        QJsonObject o;
+        o["id"] = n.id;
+        o["courseId"] = n.courseId;
+        o["title"] = n.title;
+        o["body"] = n.body;
+        o["updatedIso"] = n.updatedIso;
+        o["pinned"] = n.pinned;
+        notesArr.append(o);
+    }
+
+    QJsonArray syllabusArr;
+    for (const auto &u : m_syllabusUnits) {
+        QJsonObject o;
+        o["id"] = u.id;
+        o["courseId"] = u.courseId;
+        o["title"] = u.title;
+        o["topics"] = u.topics;
+        o["status"] = u.status;
+        o["order"] = u.order;
+        syllabusArr.append(o);
+    }
+
+    QJsonArray cardsArr;
+    for (const auto &f : m_flashcards) {
+        QJsonObject o;
+        o["id"] = f.id;
+        o["courseId"] = f.courseId;
+        o["front"] = f.front;
+        o["back"] = f.back;
+        o["sourceNoteId"] = f.sourceNoteId;
+        o["confidence"] = f.confidence;
+        o["nextReviewDate"] = f.nextReviewDate;
+        o["reviewCount"] = f.reviewCount;
+        cardsArr.append(o);
+    }
+
+    QJsonArray sessionsArr;
+    for (const auto &ss : m_studySessions) {
+        QJsonObject o;
+        o["id"] = ss.id;
+        o["courseId"] = ss.courseId;
+        o["dateIso"] = ss.dateIso;
+        o["minutes"] = ss.minutes;
+        o["completedAtIso"] = ss.completedAtIso;
+        sessionsArr.append(o);
+    }
+
+    QJsonArray alarmsArr;
+    for (const auto &a : m_alarms) {
+        QJsonObject o;
+        o["id"] = a.id;
+        o["title"] = a.title;
+        o["timeHHMM"] = a.timeHHMM;
+        o["repeat"] = a.repeat;
+        o["courseId"] = a.courseId;
+        o["enabled"] = a.enabled;
+        o["sound"] = a.sound;
+        o["lastFiredDate"] = a.lastFiredDate;
+        o["snoozedUntilIso"] = a.snoozedUntilIso;
+        alarmsArr.append(o);
+    }
+
+    QJsonArray mailArr;
+    for (const auto &m : m_mailItems) {
+        QJsonObject o;
+        o["id"] = m.id;
+        o["sender"] = m.sender;
+        o["subject"] = m.subject;
+        o["snippet"] = m.snippet;
+        o["dateLabel"] = m.dateLabel;
+        o["threadUrl"] = m.threadUrl;
+        o["category"] = m.category;
+        o["summary"] = m.summary;
+        o["actionDateIso"] = m.actionDateIso;
+        o["unread"] = m.unread;
+        o["convertedToTask"] = m.convertedToTask;
+        o["dismissed"] = m.dismissed;
+        mailArr.append(o);
+    }
+
+    QJsonObject root;
+    root["version"] = 2;
+    root["settings"] = settings;
+    root["courses"] = coursesArr;
+    root["slots"] = slotsArr;
+    root["tasks"] = tasksArr;
+    root["documents"] = docsArr;
+    root["notes"] = notesArr;
+    root["syllabusUnits"] = syllabusArr;
+    root["flashcards"] = cardsArr;
+    root["studySessions"] = sessionsArr;
+    root["alarms"] = alarmsArr;
+    root["mailItems"] = mailArr;
+    return root;
+}
+
+void Backend::restoreSnapshot(const QJsonObject &root) {
+    const QJsonObject settings = root.value("settings").toObject();
+    if (!settings.isEmpty()) {
+        if (settings.contains("moodleUrl"))
+            m_moodleUrl = settings.value("moodleUrl").toString();
+        m_moodleFeedUrl = settings.value("moodleFeedUrl").toString();
+        if (settings.contains("mailUrl")) {
+            const QString mu = settings.value("mailUrl").toString().trimmed();
+            m_mailUrl = (mu == "https://mail.google.com" || mu == "https://mail.google.com/")
+                            ? QStringLiteral("https://mail.google.com/mail/u/0/#inbox")
+                            : mu;
+        }
+        if (settings.contains("classroomUrl"))
+            m_classroomUrl = settings.value("classroomUrl").toString();
+        if (settings.contains("driveUrl"))
+            m_driveUrl = settings.value("driveUrl").toString();
+        if (settings.contains("docsUrl"))
+            m_docsUrl = settings.value("docsUrl").toString();
+        const QString sem = settings.value("semesterName").toString();
+        m_semesterName = sem.isEmpty() ? tr("Current Semester") : sem;
+        m_notifyLeadMinutes = std::clamp(settings.value("notifyLeadMinutes").toInt(10), 1, 120);
+        m_notificationsEnabled = settings.value("notificationsEnabled").toBool(true);
+        m_alarmSoundEnabled = settings.value("alarmSoundEnabled").toBool(true);
+        m_alarmTakeoverEnabled = settings.value("alarmTakeoverEnabled").toBool(true);
+        m_monochromeMode = settings.value("monochromeMode").toBool(false);
+        m_dailyStudyGoalMinutes = std::clamp(settings.value("dailyStudyGoalMinutes").toInt(120), 15, 720);
+        if (settings.contains("goalReminderTime"))
+            m_goalReminderTime = settings.value("goalReminderTime").toString();
+        m_sicsrBatches.clear();
+        for (const auto &b : settings.value("sicsrBatches").toArray())
+            m_sicsrBatches.append(b.toString());
+        if (settings.contains("sicsrSyncRange"))
+            m_sicsrSyncRange = settings.value("sicsrSyncRange").toString("latest");
+        if (settings.contains("sicsrAvailableBatches"))
+            m_sicsrAvailableBatches = settings.value("sicsrAvailableBatches").toArray().toVariantList();
+        if (settings.contains("aiProvider"))
+            m_aiProvider = settings.value("aiProvider").toString("gemini");
+        m_aiApiKey = settings.value("aiApiKey").toString();
+        m_aiEndpoint = settings.value("aiEndpoint").toString();
+        m_aiModel = settings.value("aiModel").toString();
+        m_aiSummaryStyle = settings.value("aiSummaryStyle").toString("action");
+        m_uiDensity = settings.value("uiDensity").toString("balanced");
+        m_use24HourClock = settings.value("use24HourClock").toBool(true);
+        m_defaultMinAttendance = std::clamp(settings.value("defaultMinAttendance").toInt(75), 50, 95);
+        m_defaultFocusMinutes = std::clamp(settings.value("defaultFocusMinutes").toInt(25), 5, 120);
+        if (!m_focusRunning) {
+            m_focusDurationMinutes = m_defaultFocusMinutes;
+            m_focusSecondsLeft = m_defaultFocusMinutes * 60;
+        }
+        m_autoExtractPortal = settings.value("autoExtractPortal").toBool(true);
+        m_alarmLoopMs = std::clamp(settings.value("alarmLoopMs").toInt(2400), 1500, 6000);
+        m_alarmChimeTimer.setInterval(m_alarmLoopMs);
+        m_quietHoursEnabled = settings.value("quietHoursEnabled").toBool(false);
+        if (settings.contains("quietHoursStart"))
+            m_quietHoursStart = settings.value("quietHoursStart").toString("23:00");
+        if (settings.contains("quietHoursEnd"))
+            m_quietHoursEnd = settings.value("quietHoursEnd").toString("07:00");
+        m_alarmSoundProfile = settings.value("alarmSoundProfile").toString("chime");
+        m_alarmVolumePercent = std::clamp(settings.value("alarmVolumePercent").toInt(85), 20, 100);
+        m_alarmPlayer.setSoundProfile(m_alarmSoundProfile);
+        m_alarmPlayer.setVolume(m_alarmVolumePercent / 100.0);
+        m_studentProfile = settings.value("studentProfile").toObject().toVariantMap();
+        m_mailDigest = settings.value("mailDigest").toString();
+        m_mailLastSyncedIso = settings.value("mailLastSyncedIso").toString();
+        m_focusDate = settings.value("focusDate").toString();
+        m_focusMinutesToday = std::max(0, settings.value("focusMinutesToday").toInt(0));
+        m_focusCourseId = settings.value("focusCourseId").toString();
+    }
+
+    m_courses.clear();
+    for (const auto &val : root.value("courses").toArray()) {
+        const QJsonObject o = val.toObject();
+        Course c;
+        c.id = o.value("id").toString();
+        c.code = o.value("code").toString();
+        c.name = o.value("name").toString();
+        c.instructor = o.value("instructor").toString();
+        c.instructorEmail = o.value("instructorEmail").toString();
+        c.room = o.value("room").toString();
+        c.color = o.value("color").toString("#60A5FA");
+        c.credits = o.value("credits").toDouble(3.0);
+        c.attended = std::max(0, o.value("attended").toInt(0));
+        c.totalClasses = std::max(c.attended, o.value("totalClasses").toInt(0));
+        c.minAttendance = std::clamp(o.value("minAttendance").toInt(75), 1, 100);
+        c.gradePercent = o.value("gradePercent").toDouble(-1.0);
+        c.moodleCourseUrl = o.value("moodleCourseUrl").toString();
+        if (!c.id.isEmpty())
+            m_courses.append(c);
+    }
+
+    m_slots.clear();
+    for (const auto &val : root.value("slots").toArray()) {
+        const QJsonObject o = val.toObject();
+        Slot s;
+        s.id = o.value("id").toString();
+        s.courseId = o.value("courseId").toString();
+        s.dayOfWeek = std::clamp(o.value("dayOfWeek").toInt(1), 1, 7);
+        s.startTime = o.value("startTime").toString("09:00");
+        s.endTime = o.value("endTime").toString("10:00");
+        s.room = o.value("room").toString();
+        s.kind = o.value("kind").toString("Lecture");
+        s.lastMarkedDate = o.value("lastMarkedDate").toString();
+        s.lastMarkedStatus = o.value("lastMarkedStatus").toString();
+        if (!s.id.isEmpty())
+            m_slots.append(s);
+    }
+
+    m_tasks.clear();
+    for (const auto &val : root.value("tasks").toArray()) {
+        const QJsonObject o = val.toObject();
+        Task t;
+        t.id = o.value("id").toString();
+        t.courseId = o.value("courseId").toString();
+        t.title = o.value("title").toString();
+        t.kind = o.value("kind").toString("Assignment");
+        t.dueIso = o.value("dueIso").toString();
+        t.completed = o.value("completed").toBool(false);
+        t.url = o.value("url").toString();
+        t.notes = o.value("notes").toString();
+        t.uid = o.value("uid").toString();
+        if (!t.id.isEmpty())
+            m_tasks.append(t);
+    }
+
+    m_documents.clear();
+    for (const auto &val : root.value("documents").toArray()) {
+        const QJsonObject o = val.toObject();
+        Document d;
+        d.id = o.value("id").toString();
+        d.courseId = o.value("courseId").toString();
+        d.title = o.value("title").toString();
+        d.pathOrUrl = o.value("pathOrUrl").toString();
+        d.kind = o.value("kind").toString("Slides");
+        d.folder = o.value("folder").toString();
+        if (d.folder.isEmpty())
+            d.folder = defaultFolderForKind(d.kind);
+        d.examTerm = o.value("examTerm").toString();
+        d.addedIso = o.value("addedIso").toString();
+        if (!d.id.isEmpty())
+            m_documents.append(d);
+    }
+
+    m_notes.clear();
+    for (const auto &val : root.value("notes").toArray()) {
+        const QJsonObject o = val.toObject();
+        Note n;
+        n.id = o.value("id").toString();
+        n.courseId = o.value("courseId").toString();
+        n.title = o.value("title").toString();
+        n.body = o.value("body").toString();
+        n.updatedIso = o.value("updatedIso").toString();
+        n.pinned = o.value("pinned").toBool(false);
+        if (!n.id.isEmpty())
+            m_notes.append(n);
+    }
+
+    m_syllabusUnits.clear();
+    for (const auto &val : root.value("syllabusUnits").toArray()) {
+        const QJsonObject o = val.toObject();
+        SyllabusUnit u;
+        u.id = o.value("id").toString();
+        u.courseId = o.value("courseId").toString();
+        u.title = o.value("title").toString();
+        u.topics = o.value("topics").toString();
+        u.status = o.value("status").toString("todo");
+        u.order = o.value("order").toInt(0);
+        if (!u.id.isEmpty())
+            m_syllabusUnits.append(u);
+    }
+
+    m_flashcards.clear();
+    for (const auto &val : root.value("flashcards").toArray()) {
+        const QJsonObject o = val.toObject();
+        Flashcard f;
+        f.id = o.value("id").toString();
+        f.courseId = o.value("courseId").toString();
+        f.front = o.value("front").toString();
+        f.back = o.value("back").toString();
+        f.sourceNoteId = o.value("sourceNoteId").toString();
+        f.confidence = std::clamp(o.value("confidence").toInt(0), 0, 3);
+        f.nextReviewDate = o.value("nextReviewDate").toString();
+        f.reviewCount = std::max(0, o.value("reviewCount").toInt(0));
+        if (!f.id.isEmpty())
+            m_flashcards.append(f);
+    }
+
+    m_studySessions.clear();
+    for (const auto &val : root.value("studySessions").toArray()) {
+        const QJsonObject o = val.toObject();
+        StudySession ss;
+        ss.id = o.value("id").toString();
+        ss.courseId = o.value("courseId").toString();
+        ss.dateIso = o.value("dateIso").toString();
+        ss.minutes = std::max(0, o.value("minutes").toInt(0));
+        ss.completedAtIso = o.value("completedAtIso").toString();
+        if (!ss.id.isEmpty() && ss.minutes > 0)
+            m_studySessions.append(ss);
+    }
+
+    m_alarms.clear();
+    for (const auto &val : root.value("alarms").toArray()) {
+        const QJsonObject o = val.toObject();
+        Alarm a;
+        a.id = o.value("id").toString();
+        a.title = o.value("title").toString();
+        a.timeHHMM = o.value("timeHHMM").toString();
+        a.repeat = o.value("repeat").toString("daily");
+        a.courseId = o.value("courseId").toString();
+        a.enabled = o.value("enabled").toBool(true);
+        a.sound = o.value("sound").toBool(true);
+        a.lastFiredDate = o.value("lastFiredDate").toString();
+        a.snoozedUntilIso = o.value("snoozedUntilIso").toString();
+        if (!a.id.isEmpty())
+            m_alarms.append(a);
+    }
+
+    m_mailItems.clear();
+    for (const auto &val : root.value("mailItems").toArray()) {
+        const QJsonObject o = val.toObject();
+        MailItem m;
+        m.id = o.value("id").toString();
+        m.sender = o.value("sender").toString();
+        m.subject = o.value("subject").toString();
+        m.snippet = o.value("snippet").toString();
+        m.dateLabel = o.value("dateLabel").toString();
+        m.threadUrl = o.value("threadUrl").toString();
+        m.category = o.value("category").toString("GENERAL");
+        m.summary = o.value("summary").toString();
+        m.actionDateIso = o.value("actionDateIso").toString();
+        m.unread = o.value("unread").toBool(false);
+        m.convertedToTask = o.value("convertedToTask").toBool(false);
+        m.dismissed = o.value("dismissed").toBool(false);
+        if (!m.id.isEmpty())
+            m_mailItems.append(m);
+    }
+}
+
+void Backend::pushUndoSnapshot() {
+    m_undoStack.append(exportSnapshot());
+    if (m_undoStack.size() > kMaxUndoSnapshots)
+        m_undoStack.removeFirst();
+    m_redoStack.clear();
+    emit historyChanged();
+}
+
+void Backend::commitMutation() {
+    rebuildDerivedState();
+    saveToDisk();
+    emit settingsChanged();
+}
+
+bool Backend::saveToDisk() const {
+    QString err;
+    if (!writeAtomicJson(dataFilePath(), exportSnapshot(), &err)) {
+        const_cast<Backend *>(this)->setError(tr("Failed to save data: %1").arg(err));
+        return false;
+    }
+    return true;
+}
+
+bool Backend::loadFromDisk() {
+    QFile file(dataFilePath());
+    if (!file.exists()) {
+        rebuildDerivedState();
+        return true;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        setError(tr("Could not read %1: %2").arg(dataFilePath(), file.errorString()));
+        rebuildDerivedState();
+        return false;
+    }
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        setError(tr("Corrupt data file (%1): %2").arg(dataFilePath(), parseErr.errorString()));
+        rebuildDerivedState();
+        return false;
+    }
+    restoreSnapshot(doc.object());
+    rebuildDerivedState();
+    emit settingsChanged();
+    return true;
+}
+
+bool Backend::validateDataFile(QStringList *warnings, QString *error) const {
+    QFile file(dataFilePath());
+    if (file.exists()) {
+        if (!file.open(QIODevice::ReadOnly)) {
+            if (error)
+                *error = file.errorString();
+            return false;
+        }
+        QJsonParseError parseErr;
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (error)
+                *error = parseErr.errorString();
+            return false;
+        }
+    }
+    if (warnings) {
+        if (m_overdueCount > 0)
+            warnings->append(tr("%n overdue tasks", "", m_overdueCount));
+        for (const auto &c : m_courses) {
+            if (c.totalClasses > 0) {
+                const double pct = 100.0 * c.attended / c.totalClasses;
+                if (pct + 1e-9 < c.minAttendance)
+                    warnings->append(tr("%1 attendance is %2% (target %3%)")
+                                         .arg(c.code)
+                                         .arg(QString::number(pct, 'f', 1))
+                                         .arg(c.minAttendance));
+            }
+        }
+    }
+    return true;
+}
+
+bool Backend::undo() {
+    if (m_undoStack.isEmpty())
+        return false;
+    m_redoStack.append(exportSnapshot());
+    restoreSnapshot(m_undoStack.takeLast());
+    commitMutation();
+    emit historyChanged();
+    setStatus(tr("Undid last change."));
+    return true;
+}
+
+bool Backend::redo() {
+    if (m_redoStack.isEmpty())
+        return false;
+    m_undoStack.append(exportSnapshot());
+    restoreSnapshot(m_redoStack.takeLast());
+    commitMutation();
+    emit historyChanged();
+    setStatus(tr("Redid change."));
+    return true;
+}
+
+void Backend::rebuildDerivedState() {
+    const QDateTime current = now();
+    const QDate today = current.date();
+    const QTime currentTime = current.time();
+    const QString todayIso = today.toString(Qt::ISODate);
+    const int todayDow = today.dayOfWeek();
+
+    // Precompute per-course syllabus counts and study minutes
+    QHash<QString, int> sylTotalByCourse;
+    QHash<QString, int> sylDoneByCourse;
+    int totalSyl = 0;
+    int doneSyl = 0;
+    for (const auto &u : m_syllabusUnits) {
+        ++sylTotalByCourse[u.courseId];
+        ++totalSyl;
+        if (u.status == "done") {
+            ++sylDoneByCourse[u.courseId];
+            ++doneSyl;
+        }
+    }
+    m_overallSyllabusPercent = totalSyl > 0 ? (100.0 * doneSyl / totalSyl) : 0.0;
+
+    QHash<QString, int> studyMinsTotalByCourse;
+    QHash<QString, int> studyMinsWeekByCourse;
+    QHash<QString, int> studyMinsByDate;
+    const QDate weekCutoff = today.addDays(-6);
+    int totalWeekMinutes = 0;
+    for (const auto &ss : m_studySessions) {
+        studyMinsByDate[ss.dateIso] += ss.minutes;
+        studyMinsTotalByCourse[ss.courseId] += ss.minutes;
+        const QDate d = QDate::fromString(ss.dateIso, Qt::ISODate);
+        if (d.isValid() && d >= weekCutoff && d <= today) {
+            studyMinsWeekByCourse[ss.courseId] += ss.minutes;
+            totalWeekMinutes += ss.minutes;
+        }
+    }
+    // Sync legacy m_focusMinutesToday with studySessions if present
+    if (studyMinsByDate.contains(todayIso)) {
+        m_focusDate = todayIso;
+        m_focusMinutesToday = studyMinsByDate.value(todayIso);
+    }
+
+    // Courses + overall attendance + weighted grade average
+    m_coursesList.clear();
+    int totalAttended = 0;
+    int totalHeld = 0;
+    double weightedSum = 0.0;
+    double gradedCredits = 0.0;
+
+    for (const auto &c : m_courses) {
+        totalAttended += c.attended;
+        totalHeld += c.totalClasses;
+        if (c.gradePercent >= 0.0 && c.credits > 0.0) {
+            weightedSum += c.gradePercent * c.credits;
+            gradedCredits += c.credits;
+        }
+        const double pct = c.totalClasses > 0 ? (100.0 * c.attended / c.totalClasses) : 100.0;
+        const int skip = safeSkipCount(c.attended, c.totalClasses, c.minAttendance);
+        const int need = mustAttendCount(c.attended, c.totalClasses, c.minAttendance);
+        QString status = "safe";
+        if (c.totalClasses > 0) {
+            if (pct + 1e-9 < c.minAttendance)
+                status = "danger";
+            else if (skip == 0)
+                status = "warning";
+        }
+        const int cSylTotal = sylTotalByCourse.value(c.id);
+        const int cSylDone = sylDoneByCourse.value(c.id);
+        const double cSylPct = cSylTotal > 0 ? (100.0 * cSylDone / cSylTotal) : 0.0;
+
+        QVariantMap map;
+        map["id"] = c.id;
+        map["code"] = c.code;
+        map["name"] = c.name;
+        map["instructor"] = c.instructor;
+        map["instructorEmail"] = c.instructorEmail;
+        map["room"] = c.room;
+        map["color"] = c.color;
+        map["credits"] = c.credits;
+        map["attended"] = c.attended;
+        map["totalClasses"] = c.totalClasses;
+        map["minAttendance"] = c.minAttendance;
+        map["gradePercent"] = c.gradePercent;
+        map["moodleCourseUrl"] = c.moodleCourseUrl;
+        map["attendancePercent"] = pct;
+        map["safeToSkip"] = skip;
+        map["mustAttend"] = need;
+        map["status"] = status;
+        map["syllabusTotal"] = cSylTotal;
+        map["syllabusDone"] = cSylDone;
+        map["syllabusPercent"] = cSylPct;
+        map["studyMinutesTotal"] = studyMinsTotalByCourse.value(c.id);
+        m_coursesList.append(map);
+    }
+
+    m_overallAttendance = totalHeld > 0 ? (100.0 * totalAttended / totalHeld) : 100.0;
+    m_weightedAverage = gradedCredits > 0.0 ? (weightedSum / gradedCredits) : -1.0;
+
+    // Weekly study analytics & streak
+    m_weeklyStudyStats.clear();
+    for (int offset = -6; offset <= 0; ++offset) {
+        const QDate d = today.addDays(offset);
+        const QString iso = d.toString(Qt::ISODate);
+        const int mins = studyMinsByDate.value(iso, 0);
+        QVariantMap dayMap;
+        dayMap["dateIso"] = iso;
+        dayMap["dayLabel"] = QLocale::c().dayName(d.dayOfWeek(), QLocale::ShortFormat);
+        dayMap["minutes"] = mins;
+        dayMap["goalMet"] = mins >= m_dailyStudyGoalMinutes;
+        dayMap["isToday"] = (offset == 0);
+        m_weeklyStudyStats.append(dayMap);
+    }
+
+    int streak = 0;
+    QDate cursor = studyMinsByDate.value(todayIso, 0) > 0 ? today : today.addDays(-1);
+    while (studyMinsByDate.value(cursor.toString(Qt::ISODate), 0) > 0) {
+        ++streak;
+        cursor = cursor.addDays(-1);
+    }
+    m_studyStreakDays = streak;
+
+    m_courseStudyStats.clear();
+    for (const auto &c : m_courses) {
+        const int minsW = studyMinsWeekByCourse.value(c.id, 0);
+        const int minsT = studyMinsTotalByCourse.value(c.id, 0);
+        if (minsT == 0 && m_courses.size() > 6)
+            continue;
+        QVariantMap cs;
+        cs["courseId"] = c.id;
+        cs["courseCode"] = c.code;
+        cs["courseName"] = c.name;
+        cs["courseColor"] = c.color;
+        cs["minutesWeek"] = minsW;
+        cs["minutesTotal"] = minsT;
+        cs["share"] = totalWeekMinutes > 0 ? static_cast<double>(minsW) / totalWeekMinutes : 0.0;
+        m_courseStudyStats.append(cs);
+    }
+    if (studyMinsWeekByCourse.value("", 0) > 0 || studyMinsTotalByCourse.value("", 0) > 0) {
+        const int minsW = studyMinsWeekByCourse.value("", 0);
+        QVariantMap cs;
+        cs["courseId"] = "";
+        cs["courseCode"] = tr("General");
+        cs["courseName"] = tr("General Study");
+        cs["courseColor"] = "#999999";
+        cs["minutesWeek"] = minsW;
+        cs["minutesTotal"] = studyMinsTotalByCourse.value("", 0);
+        cs["share"] = totalWeekMinutes > 0 ? static_cast<double>(minsW) / totalWeekMinutes : 0.0;
+        m_courseStudyStats.append(cs);
+    }
+
+    // Sort slots by dayOfWeek then startTime
+    auto sortedSlots = m_slots;
+    std::sort(sortedSlots.begin(), sortedSlots.end(), [](const Slot &a, const Slot &b) {
+        if (a.dayOfWeek != b.dayOfWeek)
+            return a.dayOfWeek < b.dayOfWeek;
+        return a.startTime < b.startTime;
+    });
+
+    m_slotsList.clear();
+    m_todaySlotsList.clear();
+    m_nextSlotId.clear();
+    m_nextClassSummary.clear();
+    m_nextClassCountdown.clear();
+
+    for (const auto &s : sortedSlots) {
+        const Course *c = findCourse(s.courseId);
+        const QString room = s.room.isEmpty() && c ? c->room : s.room;
+        const QString markedStatus = (s.lastMarkedDate == todayIso) ? s.lastMarkedStatus : QString();
+        const QTime start = QTime::fromString(s.startTime, "HH:mm");
+        const QTime end = QTime::fromString(s.endTime, "HH:mm");
+        const bool isNow = (s.dayOfWeek == todayDow) && start.isValid() && end.isValid()
+                           && currentTime >= start && currentTime <= end;
+        const bool isPast = (s.dayOfWeek == todayDow) && end.isValid() && currentTime > end;
+
+        QVariantMap map;
+        map["id"] = s.id;
+        map["courseId"] = s.courseId;
+        map["courseCode"] = c ? c->code : QString();
+        map["courseName"] = c ? c->name : QString();
+        map["courseColor"] = c ? c->color : "#60A5FA";
+        map["dayOfWeek"] = s.dayOfWeek;
+        map["startTime"] = s.startTime;
+        map["endTime"] = s.endTime;
+        map["room"] = room;
+        map["kind"] = s.kind;
+        map["kindLabel"] = tr(s.kind.toUtf8().constData());
+        map["todayStatus"] = markedStatus;
+        map["isNow"] = isNow;
+        map["isPast"] = isPast;
+        m_slotsList.append(map);
+
+        if (s.dayOfWeek == todayDow) {
+            m_todaySlotsList.append(map);
+            if (m_nextSlotId.isEmpty() && (isNow || (start.isValid() && currentTime < start))) {
+                m_nextSlotId = s.id;
+                const QString code = c ? c->code : s.kind;
+                const QString where = room.isEmpty() ? QString() : QStringLiteral(" · %1").arg(room);
+                m_nextClassSummary = QStringLiteral("%1 (%2–%3)%4").arg(code, s.startTime, s.endTime, where);
+                if (isNow) {
+                    const int minsLeft = std::max(0, static_cast<int>(currentTime.secsTo(end) / 60));
+                    m_nextClassCountdown = tr("%n min left", "", minsLeft);
+                } else {
+                    const int minsUntil = std::max(0, static_cast<int>(currentTime.secsTo(start) / 60));
+                    if (minsUntil >= 60) {
+                        m_nextClassCountdown = tr("in %1h %2m").arg(minsUntil / 60).arg(minsUntil % 60);
+                    } else {
+                        m_nextClassCountdown = tr("in %n min", "", minsUntil);
+                    }
+                }
+            }
+        }
+    }
+
+    if (m_nextClassSummary.isEmpty()) {
+        m_nextClassSummary = m_todaySlotsList.isEmpty()
+                                 ? tr("No classes scheduled today")
+                                 : tr("All classes done for today");
+        m_nextClassCountdown = QString();
+    }
+
+    // Tasks sorted: incomplete first, then by dueIso ascending
+    auto sortedTasks = m_tasks;
+    std::sort(sortedTasks.begin(), sortedTasks.end(), [](const Task &a, const Task &b) {
+        if (a.completed != b.completed)
+            return !a.completed;
+        if (a.dueIso != b.dueIso)
+            return a.dueIso < b.dueIso;
+        return a.title < b.title;
+    });
+
+    m_tasksList.clear();
+    m_pendingTaskCount = 0;
+    m_overdueCount = 0;
+    for (const auto &t : sortedTasks) {
+        const Course *c = findCourse(t.courseId);
+        const QDateTime dueDt = parseDueIso(t.dueIso);
+        const bool overdue = !t.completed && dueDt.isValid() && dueDt < current;
+        const int daysLeft = dueDt.isValid() ? static_cast<int>(today.daysTo(dueDt.date())) : 999;
+        if (!t.completed) {
+            ++m_pendingTaskCount;
+            if (overdue)
+                ++m_overdueCount;
+        }
+        QString dueLabel;
+        if (t.completed) {
+            dueLabel = tr("Completed");
+        } else if (!dueDt.isValid()) {
+            dueLabel = t.dueIso;
+        } else if (overdue) {
+            dueLabel = tr("Overdue");
+        } else if (daysLeft == 0) {
+            dueLabel = tr("Today %1").arg(dueDt.time().toString("HH:mm"));
+        } else if (daysLeft == 1) {
+            dueLabel = tr("Tomorrow");
+        } else if (daysLeft < 0) {
+            dueLabel = tr("%n days ago", "", -daysLeft);
+        } else {
+            dueLabel = tr("%n days", "", daysLeft);
+        }
+
+        QVariantMap map;
+        map["id"] = t.id;
+        map["courseId"] = t.courseId;
+        map["courseCode"] = c ? c->code : tr("General");
+        map["courseName"] = c ? c->name : QString();
+        map["courseColor"] = c ? c->color : "#8e8e98";
+        map["title"] = t.title;
+        map["kind"] = t.kind;
+        map["kindLabel"] = tr(t.kind.toUtf8().constData());
+        map["dueIso"] = t.dueIso;
+        map["completed"] = t.completed;
+        map["url"] = t.url;
+        map["notes"] = t.notes;
+        map["overdue"] = overdue;
+        map["daysLeft"] = daysLeft;
+        map["dueLabel"] = dueLabel;
+        m_tasksList.append(map);
+    }
+
+    // Documents
+    m_documentsList.clear();
+    for (const auto &d : m_documents) {
+        const Course *c = findCourse(d.courseId);
+        const QUrl parsed(d.pathOrUrl);
+        const bool isUrl = parsed.isValid() && (parsed.scheme() == "http" || parsed.scheme() == "https");
+        const QFileInfo fi(d.pathOrUrl);
+        const bool exists = isUrl || fi.exists();
+        const bool isDir = !isUrl && fi.isDir();
+        const bool isPdf = !isUrl && !isDir && d.pathOrUrl.endsWith(".pdf", Qt::CaseInsensitive);
+
+        QVariantMap map;
+        map["id"] = d.id;
+        map["courseId"] = d.courseId;
+        map["courseCode"] = c ? c->code : tr("General");
+        map["title"] = d.title;
+        map["pathOrUrl"] = d.pathOrUrl;
+        map["kind"] = d.kind;
+        map["folder"] = d.folder.isEmpty() ? defaultFolderForKind(d.kind) : d.folder;
+        map["examTerm"] = d.examTerm;
+        map["addedIso"] = d.addedIso;
+        map["isUrl"] = isUrl;
+        map["exists"] = exists;
+        map["isDir"] = isDir;
+        map["isPdf"] = isPdf;
+        m_documentsList.append(map);
+    }
+
+    // Notes sorted pinned first, then updatedIso descending
+    auto sortedNotes = m_notes;
+    std::sort(sortedNotes.begin(), sortedNotes.end(), [](const Note &a, const Note &b) {
+        if (a.pinned != b.pinned)
+            return a.pinned;
+        return a.updatedIso > b.updatedIso;
+    });
+    m_notesList.clear();
+    for (const auto &n : sortedNotes) {
+        const Course *c = findCourse(n.courseId);
+        QVariantMap map;
+        map["id"] = n.id;
+        map["courseId"] = n.courseId;
+        map["courseCode"] = c ? c->code : tr("General");
+        map["courseColor"] = c ? c->color : "#8e8e98";
+        map["title"] = n.title;
+        map["body"] = n.body;
+        map["updatedIso"] = n.updatedIso;
+        map["pinned"] = n.pinned;
+        m_notesList.append(map);
+    }
+
+    // Syllabus units sorted by order
+    auto sortedSyllabus = m_syllabusUnits;
+    std::sort(sortedSyllabus.begin(), sortedSyllabus.end(), [](const SyllabusUnit &a, const SyllabusUnit &b) {
+        return a.order < b.order;
+    });
+    m_syllabusList.clear();
+    for (const auto &u : sortedSyllabus) {
+        const Course *c = findCourse(u.courseId);
+        QVariantMap map;
+        map["id"] = u.id;
+        map["courseId"] = u.courseId;
+        map["courseCode"] = c ? c->code : tr("General");
+        map["title"] = u.title;
+        map["topics"] = u.topics;
+        map["status"] = u.status;
+        map["order"] = u.order;
+        m_syllabusList.append(map);
+    }
+
+    // Flashcards
+    m_flashcardsList.clear();
+    m_dueFlashcardCount = 0;
+    m_masteredFlashcardCount = 0;
+    for (const auto &f : m_flashcards) {
+        const Course *c = findCourse(f.courseId);
+        const bool isDue = f.nextReviewDate.isEmpty() || f.nextReviewDate <= todayIso;
+        if (isDue)
+            ++m_dueFlashcardCount;
+        if (f.confidence >= 3)
+            ++m_masteredFlashcardCount;
+        QVariantMap map;
+        map["id"] = f.id;
+        map["courseId"] = f.courseId;
+        map["courseCode"] = c ? c->code : tr("General");
+        map["courseColor"] = c ? c->color : "#8e8e98";
+        map["front"] = f.front;
+        map["back"] = f.back;
+        map["sourceNoteId"] = f.sourceNoteId;
+        map["confidence"] = f.confidence;
+        map["nextReviewDate"] = f.nextReviewDate;
+        map["reviewCount"] = f.reviewCount;
+        map["isDue"] = isDue;
+        m_flashcardsList.append(map);
+    }
+
+    // Alarms sorted by timeHHMM + next alarm summary
+    auto sortedAlarms = m_alarms;
+    std::sort(sortedAlarms.begin(), sortedAlarms.end(), [](const Alarm &a, const Alarm &b) {
+        return a.timeHHMM < b.timeHHMM;
+    });
+    m_alarmsList.clear();
+    QString nextAlarmDesc;
+    int bestAlarmMinutes = 99999;
+    for (const auto &a : sortedAlarms) {
+        const Course *c = findCourse(a.courseId);
+        QVariantMap map;
+        map["id"] = a.id;
+        map["title"] = a.title;
+        map["timeHHMM"] = a.timeHHMM;
+        map["repeat"] = a.repeat;
+        map["courseId"] = a.courseId;
+        map["courseCode"] = c ? c->code : tr("General");
+        map["enabled"] = a.enabled;
+        map["sound"] = a.sound;
+        m_alarmsList.append(map);
+
+        if (a.enabled) {
+            const QTime at = QTime::fromString(a.timeHHMM, "HH:mm");
+            if (at.isValid()) {
+                int minsAway = static_cast<int>(currentTime.secsTo(at) / 60);
+                if (minsAway < 0)
+                    minsAway += 24 * 60;
+                if (minsAway < bestAlarmMinutes) {
+                    bestAlarmMinutes = minsAway;
+                    const QString when = minsAway < 60
+                                             ? tr("in %n min", "", minsAway)
+                                             : tr("in %1h %2m").arg(minsAway / 60).arg(minsAway % 60);
+                    nextAlarmDesc = QStringLiteral("%1 · %2 (%3)").arg(a.timeHHMM, a.title, when);
+                }
+            }
+        }
+    }
+    m_nextAlarmSummary = nextAlarmDesc.isEmpty() ? tr("No active alarms") : nextAlarmDesc;
+
+    // Mail Gist list (non-dismissed, priority/unread first)
+    m_mailItemsList.clear();
+    m_unreadMailCount = 0;
+    auto mailRank = [](const QString &cat) {
+        if (cat == "EXAM") return 0;
+        if (cat == "DEADLINE") return 1;
+        if (cat == "FACULTY") return 2;
+        if (cat == "PLACEMENT") return 3;
+        if (cat == "NOTICE") return 4;
+        return 5;
+    };
+    QVector<MailItem> activeMails;
+    for (const auto &m : m_mailItems) {
+        if (m.dismissed)
+            continue;
+        if (m.unread)
+            ++m_unreadMailCount;
+        activeMails.append(m);
+    }
+    std::stable_sort(activeMails.begin(), activeMails.end(), [&](const MailItem &a, const MailItem &b) {
+        if (a.unread != b.unread)
+            return a.unread;
+        return mailRank(a.category) < mailRank(b.category);
+    });
+    for (const auto &m : activeMails) {
+        QVariantMap map;
+        map["id"] = m.id;
+        map["sender"] = m.sender;
+        map["subject"] = m.subject;
+        map["snippet"] = m.snippet;
+        map["dateLabel"] = m.dateLabel;
+        map["threadUrl"] = m.threadUrl;
+        map["category"] = m.category;
+        map["summary"] = m.summary.isEmpty() ? (m.snippet.isEmpty() ? m.subject : m.snippet) : m.summary;
+        map["actionDateIso"] = m.actionDateIso;
+        map["unread"] = m.unread;
+        map["convertedToTask"] = m.convertedToTask;
+        m_mailItemsList.append(map);
+    }
+    if (m_mailLastSyncedIso.isEmpty()) {
+        m_mailLastSyncedLabel.clear();
+    } else {
+        const QDateTime dt = QDateTime::fromString(m_mailLastSyncedIso, Qt::ISODate);
+        m_mailLastSyncedLabel = dt.isValid() ? dt.toString("MMM d, HH:mm") : m_mailLastSyncedIso;
+    }
+
+    emit dataChanged();
+}
+
+void Backend::primaryAction() {
+    if (!m_nextSlotId.isEmpty()) {
+        for (const auto &s : m_slots) {
+            if (s.id == m_nextSlotId && s.lastMarkedDate != now().date().toString(Qt::ISODate)) {
+                markSlotToday(s.id, "present");
+                return;
+            }
+        }
+    }
+    for (const auto &t : m_tasks) {
+        if (!t.completed) {
+            toggleTask(t.id);
+            return;
+        }
+    }
+    setStatus(tr("Nothing pending to check off."));
+}
+
+QString Backend::addCourse(const QString &code, const QString &name, const QString &instructor,
+                           const QString &instructorEmail, const QString &room, const QString &color,
+                           double credits, int minAttendance, const QString &moodleCourseUrl,
+                           double gradePercent) {
+    if (code.trimmed().isEmpty() || name.trimmed().isEmpty()) {
+        setError(tr("Course code and name are required."));
+        return {};
+    }
+    pushUndoSnapshot();
+    Course c;
+    c.id = makeId();
+    c.code = code.trimmed();
+    c.name = name.trimmed();
+    c.instructor = instructor.trimmed();
+    c.instructorEmail = instructorEmail.trimmed();
+    c.room = room.trimmed();
+    c.color = color.trimmed().isEmpty() ? pickCoursePaletteColor(m_courses.size()) : color.trimmed();
+    c.credits = std::max(0.0, credits);
+    c.minAttendance = std::clamp(minAttendance, 1, 100);
+    c.moodleCourseUrl = moodleCourseUrl.trimmed();
+    c.gradePercent = gradePercent;
+    m_courses.append(c);
+    commitMutation();
+    setStatus(tr("Added course %1.").arg(c.code));
+    return c.id;
+}
+
+bool Backend::updateCourse(const QString &id, const QString &code, const QString &name,
+                           const QString &instructor, const QString &instructorEmail,
+                           const QString &room, const QString &color, double credits,
+                           int minAttendance, const QString &moodleCourseUrl,
+                           double gradePercent) {
+    Course *c = findCourseMutable(id);
+    if (!c)
+        return false;
+    if (code.trimmed().isEmpty() || name.trimmed().isEmpty()) {
+        setError(tr("Course code and name are required."));
+        return false;
+    }
+    pushUndoSnapshot();
+    c->code = code.trimmed();
+    c->name = name.trimmed();
+    c->instructor = instructor.trimmed();
+    c->instructorEmail = instructorEmail.trimmed();
+    c->room = room.trimmed();
+    c->color = color.trimmed().isEmpty() ? c->color : color.trimmed();
+    c->credits = std::max(0.0, credits);
+    c->minAttendance = std::clamp(minAttendance, 1, 100);
+    c->moodleCourseUrl = moodleCourseUrl.trimmed();
+    c->gradePercent = gradePercent;
+    commitMutation();
+    setStatus(tr("Updated %1.").arg(c->code));
+    return true;
+}
+
+bool Backend::deleteCourse(const QString &id) {
+    const int idx = std::find_if(m_courses.begin(), m_courses.end(),
+                                 [&](const Course &c) { return c.id == id; }) - m_courses.begin();
+    if (idx >= m_courses.size())
+        return false;
+    pushUndoSnapshot();
+    const QString code = m_courses[idx].code;
+    m_courses.removeAt(idx);
+    m_slots.erase(std::remove_if(m_slots.begin(), m_slots.end(),
+                                 [&](const Slot &s) { return s.courseId == id; }),
+                  m_slots.end());
+    m_syllabusUnits.erase(std::remove_if(m_syllabusUnits.begin(), m_syllabusUnits.end(),
+                                         [&](const SyllabusUnit &u) { return u.courseId == id; }),
+                          m_syllabusUnits.end());
+    for (auto &t : m_tasks)
+        if (t.courseId == id)
+            t.courseId.clear();
+    for (auto &d : m_documents)
+        if (d.courseId == id)
+            d.courseId.clear();
+    for (auto &n : m_notes)
+        if (n.courseId == id)
+            n.courseId.clear();
+    for (auto &f : m_flashcards)
+        if (f.courseId == id)
+            f.courseId.clear();
+    commitMutation();
+    setStatus(tr("Removed %1.").arg(code));
+    return true;
+}
+
+bool Backend::markAttendance(const QString &courseId, bool present) {
+    Course *c = findCourseMutable(courseId);
+    if (!c)
+        return false;
+    pushUndoSnapshot();
+    ++c->totalClasses;
+    if (present)
+        ++c->attended;
+    commitMutation();
+    setStatus(present ? tr("Marked present for %1.").arg(c->code)
+                      : tr("Marked absent for %1.").arg(c->code));
+    return true;
+}
+
+bool Backend::setAttendance(const QString &courseId, int attended, int total) {
+    Course *c = findCourseMutable(courseId);
+    if (!c)
+        return false;
+    pushUndoSnapshot();
+    c->attended = std::max(0, attended);
+    c->totalClasses = std::max(c->attended, total);
+    commitMutation();
+    return true;
+}
+
+QString Backend::addSlot(const QString &courseId, int dayOfWeek, const QString &startTime,
+                         const QString &endTime, const QString &room, const QString &kind) {
+    if (!findCourse(courseId)) {
+        setError(tr("Pick a valid course for the timetable slot."));
+        return {};
+    }
+    const QTime start = QTime::fromString(startTime.trimmed(), "HH:mm");
+    const QTime end = QTime::fromString(endTime.trimmed(), "HH:mm");
+    if (!start.isValid() || !end.isValid() || end <= start) {
+        setError(tr("Use HH:mm times with end after start."));
+        return {};
+    }
+    pushUndoSnapshot();
+    Slot s;
+    s.id = makeId();
+    s.courseId = courseId;
+    s.dayOfWeek = std::clamp(dayOfWeek, 1, 7);
+    s.startTime = start.toString("HH:mm");
+    s.endTime = end.toString("HH:mm");
+    s.room = room.trimmed();
+    s.kind = kind.trimmed().isEmpty() ? "Lecture" : kind.trimmed();
+    m_slots.append(s);
+    commitMutation();
+    setStatus(tr("Added timetable slot."));
+    return s.id;
+}
+
+bool Backend::deleteSlot(const QString &slotId) {
+    const int before = m_slots.size();
+    Slot target;
+    for (const auto &s : m_slots)
+        if (s.id == slotId)
+            target = s;
+    if (target.id.isEmpty())
+        return false;
+    pushUndoSnapshot();
+    m_slots.erase(std::remove_if(m_slots.begin(), m_slots.end(),
+                                 [&](const Slot &s) { return s.id == slotId; }),
+                  m_slots.end());
+    if (m_slots.size() == before)
+        return false;
+    commitMutation();
+    setStatus(tr("Removed timetable slot."));
+    return true;
+}
+
+bool Backend::markSlotToday(const QString &slotId, const QString &status) {
+    if (status != "present" && status != "absent" && status != "cancelled")
+        return false;
+    Slot *slot = nullptr;
+    for (auto &s : m_slots)
+        if (s.id == slotId) {
+            slot = &s;
+            break;
+        }
+    if (!slot)
+        return false;
+    Course *course = findCourseMutable(slot->courseId);
+    if (!course)
+        return false;
+
+    const QString todayIso = now().date().toString(Qt::ISODate);
+    const QString prev = (slot->lastMarkedDate == todayIso) ? slot->lastMarkedStatus : QString();
+    if (prev == status)
+        return true;
+
+    pushUndoSnapshot();
+    if (prev == "present") {
+        course->attended = std::max(0, course->attended - 1);
+        course->totalClasses = std::max(course->attended, course->totalClasses - 1);
+    } else if (prev == "absent") {
+        course->totalClasses = std::max(course->attended, course->totalClasses - 1);
+    }
+
+    if (status == "present") {
+        ++course->attended;
+        ++course->totalClasses;
+    } else if (status == "absent") {
+        ++course->totalClasses;
+    }
+    slot->lastMarkedDate = todayIso;
+    slot->lastMarkedStatus = status;
+    commitMutation();
+    setStatus(tr("%1 marked %2.").arg(course->code, status));
+    return true;
+}
+
+QString Backend::addTask(const QString &courseId, const QString &title, const QString &kind,
+                         const QString &dueIso, const QString &url, const QString &notes) {
+    if (title.trimmed().isEmpty()) {
+        setError(tr("Task title is required."));
+        return {};
+    }
+    pushUndoSnapshot();
+    Task t;
+    t.id = makeId();
+    t.courseId = courseId;
+    t.title = title.trimmed();
+    t.kind = kind.trimmed().isEmpty() ? "Assignment" : kind.trimmed();
+    t.dueIso = dueIso.trimmed();
+    t.url = url.trimmed();
+    t.notes = notes.trimmed();
+    m_tasks.append(t);
+    commitMutation();
+    setStatus(tr("Added %1.").arg(t.title));
+    return t.id;
+}
+
+bool Backend::toggleTask(const QString &taskId) {
+    for (auto &t : m_tasks) {
+        if (t.id == taskId) {
+            pushUndoSnapshot();
+            t.completed = !t.completed;
+            commitMutation();
+            setStatus(t.completed ? tr("Completed %1.").arg(t.title)
+                                  : tr("Reopened %1.").arg(t.title));
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Backend::deleteTask(const QString &taskId) {
+    for (int i = 0; i < m_tasks.size(); ++i) {
+        if (m_tasks[i].id == taskId) {
+            pushUndoSnapshot();
+            const QString title = m_tasks[i].title;
+            m_tasks.removeAt(i);
+            commitMutation();
+            setStatus(tr("Deleted %1.").arg(title));
+            return true;
+        }
+    }
+    return false;
+}
+
+QString Backend::addDocument(const QString &courseId, const QString &title,
+                             const QString &pathOrUrl, const QString &kind,
+                             const QString &folder, const QString &examTerm) {
+    const QString cleaned = pathOrUrl.trimmed();
+    if (cleaned.isEmpty()) {
+        setError(tr("Document path or URL is required."));
+        return {};
+    }
+    pushUndoSnapshot();
+    Document d;
+    d.id = makeId();
+    d.courseId = courseId;
+    d.title = title.trimmed().isEmpty() ? QFileInfo(cleaned).fileName() : title.trimmed();
+    d.pathOrUrl = cleaned;
+    d.kind = kind.trimmed().isEmpty() ? "Slides" : kind.trimmed();
+    d.folder = folder.trimmed().isEmpty() ? defaultFolderForKind(d.kind) : folder.trimmed();
+    d.examTerm = examTerm.trimmed();
+    d.addedIso = now().toString(Qt::ISODate);
+    m_documents.append(d);
+    commitMutation();
+    setStatus(tr("Attached %1.").arg(d.title));
+    return d.id;
+}
+
+void Backend::pickAndAddDocument(const QString &courseId, const QString &kind,
+                                   const QString &folder, const QString &examTerm) {
+    if (!m_picker) {
+        setError(tr("File picker is unavailable."));
+        return;
+    }
+    m_picker->openFile(tr("Attach Course Document"),
+                       tr("Documents (*.pdf *.md *.txt *.docx *.pptx *.csv)"),
+                       "*.pdf *.md *.txt *.docx *.pptx *.csv *",
+                       [this, courseId, kind, folder, examTerm](const QString &path, const QString &err) {
+                           if (!err.isEmpty()) {
+                               setError(err);
+                               return;
+                           }
+                           if (path.isEmpty())
+                               return;
+                           addDocument(courseId, QFileInfo(path).fileName(), path, kind, folder, examTerm);
+                       });
+}
+
+void Backend::pickAndAddFolder(const QString &courseId, const QString &folder) {
+    if (!m_picker) {
+        setError(tr("File picker is unavailable."));
+        return;
+    }
+    m_picker->openFolder(tr("Link Past Papers / Course Folder"),
+                         [this, courseId, folder](const QString &dirPath, const QString &err) {
+                             if (!err.isEmpty()) {
+                                 setError(err);
+                                 return;
+                             }
+                             if (dirPath.isEmpty())
+                                 return;
+                             scanFolderIntoDocuments(courseId, dirPath, folder);
+                         });
+}
+
+int Backend::scanFolderIntoDocuments(const QString &courseId, const QString &dirPath,
+                                     const QString &folder) {
+    QFileInfo dirInfo(dirPath);
+    if (!dirInfo.exists() || !dirInfo.isDir()) {
+        setError(tr("Folder not found: %1").arg(dirPath));
+        return 0;
+    }
+
+    QSet<QString> existingPaths;
+    for (const auto &d : m_documents)
+        existingPaths.insert(d.pathOrUrl);
+
+    pushUndoSnapshot();
+    const QString targetFolder = folder.trimmed().isEmpty() ? QStringLiteral("Past Papers") : folder.trimmed();
+    const QString stamp = now().toString(Qt::ISODate);
+    int added = 0;
+
+    if (!existingPaths.contains(dirPath)) {
+        Document folderDoc;
+        folderDoc.id = makeId();
+        folderDoc.courseId = courseId;
+        folderDoc.title = dirInfo.fileName().isEmpty() ? dirPath : dirInfo.fileName();
+        folderDoc.pathOrUrl = dirPath;
+        folderDoc.kind = "Folder";
+        folderDoc.folder = targetFolder;
+        folderDoc.addedIso = stamp;
+        m_documents.append(folderDoc);
+        existingPaths.insert(dirPath);
+        ++added;
+    }
+
+    QDirIterator it(dirPath, QStringList() << "*.pdf" << "*.md" << "*.txt", QDir::Files,
+                    QDirIterator::Subdirectories);
+    int scannedLimit = 0;
+    while (it.hasNext() && scannedLimit < 100) {
+        const QString filePath = it.next();
+        ++scannedLimit;
+        if (existingPaths.contains(filePath))
+            continue;
+        Document doc;
+        doc.id = makeId();
+        doc.courseId = courseId;
+        doc.title = QFileInfo(filePath).fileName();
+        doc.pathOrUrl = filePath;
+        doc.kind = targetFolder == "Past Papers" ? "Paper" : "PDF";
+        doc.folder = targetFolder;
+        doc.addedIso = stamp;
+        m_documents.append(doc);
+        existingPaths.insert(filePath);
+        ++added;
+    }
+
+    if (added > 0) {
+        commitMutation();
+        setStatus(tr("Indexed %n items from folder.", "", added));
+    } else {
+        m_undoStack.removeLast();
+        emit historyChanged();
+        setStatus(tr("Folder already synced."));
+    }
+    return added;
+}
+
+void Backend::pickAndOpenPdf(const QString &courseId) {
+    if (!m_picker) {
+        setError(tr("File picker is unavailable."));
+        return;
+    }
+    m_picker->openFile(tr("Open PDF Side-by-Side"),
+                       tr("PDF Documents (*.pdf)"),
+                       "*.pdf",
+                       [this, courseId](const QString &path, const QString &err) {
+                           if (!err.isEmpty()) {
+                               setError(err);
+                               return;
+                           }
+                           if (path.isEmpty())
+                               return;
+                           const QString title = QFileInfo(path).fileName();
+                           emit openPdfRequested(path, title, courseId);
+                       });
+}
+
+bool Backend::openDocument(const QString &docId) {
+    for (const auto &d : m_documents) {
+        if (d.id == docId) {
+            const QUrl url(d.pathOrUrl);
+            if (isAllowedExternalScheme(url)) {
+                emit openPortalRequested(d.pathOrUrl, "custom");
+                return true;
+            }
+            if (!QFileInfo::exists(d.pathOrUrl)) {
+                setError(tr("File not found: %1").arg(d.pathOrUrl));
+                return false;
+            }
+            if (d.pathOrUrl.endsWith(".pdf", Qt::CaseInsensitive)) {
+                emit openPdfRequested(d.pathOrUrl, d.title, d.courseId);
+                return true;
+            }
+            return QDesktopServices::openUrl(QUrl::fromLocalFile(d.pathOrUrl));
+        }
+    }
+    return false;
+}
+
+bool Backend::deleteDocument(const QString &docId) {
+    for (int i = 0; i < m_documents.size(); ++i) {
+        if (m_documents[i].id == docId) {
+            pushUndoSnapshot();
+            m_documents.removeAt(i);
+            commitMutation();
+            setStatus(tr("Removed document link."));
+            return true;
+        }
+    }
+    return false;
+}
+
+QVector<QPair<QString, QString>> Backend::extractFlashcardsFromMarkdown(const QString &markdown) {
+    QVector<QPair<QString, QString>> cards;
+    const QStringList lines = markdown.split('\n');
+    QString pendingQ;
+    QString pendingA;
+
+    auto flushQA = [&]() {
+        const QString q = pendingQ.trimmed();
+        const QString a = pendingA.trimmed();
+        if (!q.isEmpty() && !a.isEmpty())
+            cards.append({q, a});
+        pendingQ.clear();
+        pendingA.clear();
+    };
+
+    for (const QString &rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        if (line.startsWith("Q:", Qt::CaseInsensitive)) {
+            flushQA();
+            pendingQ = line.mid(2).trimmed();
+            continue;
+        }
+        if (line.startsWith("A:", Qt::CaseInsensitive) && !pendingQ.isEmpty()) {
+            pendingA = line.mid(2).trimmed();
+            continue;
+        }
+        if (!pendingA.isEmpty()) {
+            if (line.isEmpty()) {
+                flushQA();
+            } else {
+                pendingA.append('\n').append(line);
+            }
+            continue;
+        }
+        if (!pendingQ.isEmpty() && line.isEmpty()) {
+            pendingQ.clear();
+            continue;
+        }
+
+        const int sepIdx = line.indexOf("::");
+        if (sepIdx > 0 && !line.contains("http://") && !line.contains("https://")) {
+            const QString front = line.left(sepIdx).trimmed();
+            const QString back = line.mid(sepIdx + 2).trimmed();
+            if (!front.isEmpty() && !back.isEmpty())
+                cards.append({front, back});
+        }
+    }
+    flushQA();
+    return cards;
+}
+
+void Backend::syncNoteFlashcards(const Note &note) {
+    const auto extracted = extractFlashcardsFromMarkdown(note.body);
+
+    // Preserve review state for unchanged fronts from this note.
+    QHash<QString, Flashcard> oldByFront;
+    for (const auto &f : m_flashcards) {
+        if (f.sourceNoteId == note.id)
+            oldByFront.insert(f.front, f);
+    }
+
+    m_flashcards.erase(std::remove_if(m_flashcards.begin(), m_flashcards.end(),
+                                      [&](const Flashcard &f) { return f.sourceNoteId == note.id; }),
+                       m_flashcards.end());
+
+    for (const auto &pair : extracted) {
+        Flashcard f;
+        if (oldByFront.contains(pair.first)) {
+            f = oldByFront.value(pair.first);
+            f.back = pair.second;
+            f.courseId = note.courseId;
+        } else {
+            f.id = makeId();
+            f.courseId = note.courseId;
+            f.front = pair.first;
+            f.back = pair.second;
+            f.sourceNoteId = note.id;
+            f.nextReviewDate = now().date().toString(Qt::ISODate);
+        }
+        m_flashcards.append(f);
+    }
+}
+
+QString Backend::saveNote(const QString &noteId, const QString &courseId,
+                          const QString &title, const QString &body) {
+    if (title.trimmed().isEmpty() && body.trimmed().isEmpty()) {
+        setError(tr("Write a title or note body before saving."));
+        return {};
+    }
+    pushUndoSnapshot();
+    const QString stamp = now().toString(Qt::ISODate);
+    for (auto &n : m_notes) {
+        if (!noteId.isEmpty() && n.id == noteId) {
+            n.courseId = courseId;
+            n.title = title.trimmed().isEmpty() ? tr("Untitled Note") : title.trimmed();
+            n.body = body;
+            n.updatedIso = stamp;
+            syncNoteFlashcards(n);
+            commitMutation();
+            setStatus(tr("Saved note."));
+            return n.id;
+        }
+    }
+    Note n;
+    n.id = makeId();
+    n.courseId = courseId;
+    n.title = title.trimmed().isEmpty() ? tr("Untitled Note") : title.trimmed();
+    n.body = body;
+    n.updatedIso = stamp;
+    m_notes.prepend(n);
+    syncNoteFlashcards(n);
+    commitMutation();
+    setStatus(tr("Created note."));
+    return n.id;
+}
+
+bool Backend::togglePinNote(const QString &noteId) {
+    for (auto &n : m_notes) {
+        if (n.id == noteId) {
+            pushUndoSnapshot();
+            n.pinned = !n.pinned;
+            commitMutation();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Backend::deleteNote(const QString &noteId) {
+    for (int i = 0; i < m_notes.size(); ++i) {
+        if (m_notes[i].id == noteId) {
+            pushUndoSnapshot();
+            m_notes.removeAt(i);
+            m_flashcards.erase(std::remove_if(m_flashcards.begin(), m_flashcards.end(),
+                                              [&](const Flashcard &f) { return f.sourceNoteId == noteId; }),
+                               m_flashcards.end());
+            commitMutation();
+            setStatus(tr("Deleted note."));
+            return true;
+        }
+    }
+    return false;
+}
+
+void Backend::exportNoteMarkdown(const QString &noteId) {
+    if (!m_picker) {
+        setError(tr("File picker is unavailable."));
+        return;
+    }
+    const Note *target = nullptr;
+    for (const auto &n : m_notes)
+        if (n.id == noteId)
+            target = &n;
+    if (!target)
+        return;
+
+    const QString suggested = QString(target->title).replace(QRegularExpression("[^a-zA-Z0-9_-]+"), "_") + ".md";
+    const QString content = QStringLiteral("# %1\n\n%2\n").arg(target->title, target->body);
+    m_picker->saveFile(tr("Export Note as Markdown"), suggested, tr("Markdown (*.md)"), "*.md",
+                       [this, content](const QString &path, const QString &err) {
+                           if (!err.isEmpty()) {
+                               setError(err);
+                               return;
+                           }
+                           if (path.isEmpty())
+                               return;
+                           QSaveFile out(path);
+                           if (!out.open(QIODevice::WriteOnly)) {
+                               setError(out.errorString());
+                               return;
+                           }
+                           out.write(content.toUtf8());
+                           if (!out.commit()) {
+                               setError(out.errorString());
+                               return;
+                           }
+                           setStatus(tr("Exported note to %1.").arg(QFileInfo(path).fileName()));
+                       });
+}
+
+// Syllabus Tracker
+QString Backend::addSyllabusUnit(const QString &courseId, const QString &title, const QString &topics) {
+    if (title.trimmed().isEmpty()) {
+        setError(tr("Unit title is required."));
+        return {};
+    }
+    pushUndoSnapshot();
+    int maxOrder = 0;
+    for (const auto &u : m_syllabusUnits)
+        if (u.courseId == courseId)
+            maxOrder = std::max(maxOrder, u.order);
+
+    SyllabusUnit u;
+    u.id = makeId();
+    u.courseId = courseId;
+    u.title = title.trimmed();
+    u.topics = topics.trimmed();
+    u.status = "todo";
+    u.order = maxOrder + 1;
+    m_syllabusUnits.append(u);
+    commitMutation();
+    setStatus(tr("Added syllabus unit."));
+    return u.id;
+}
+
+int Backend::bulkAddSyllabusUnits(const QString &courseId, const QString &multilineText) {
+    const QStringList lines = multilineText.split('\n', Qt::SkipEmptyParts);
+    if (lines.isEmpty())
+        return 0;
+    pushUndoSnapshot();
+    int maxOrder = 0;
+    for (const auto &u : m_syllabusUnits)
+        if (u.courseId == courseId)
+            maxOrder = std::max(maxOrder, u.order);
+
+    int added = 0;
+    for (const QString &raw : lines) {
+        const QString clean = raw.trimmed();
+        if (clean.isEmpty())
+            continue;
+        SyllabusUnit u;
+        u.id = makeId();
+        u.courseId = courseId;
+        const int sep = clean.indexOf(':');
+        if (sep > 0 && sep < 40) {
+            u.title = clean.left(sep).trimmed();
+            u.topics = clean.mid(sep + 1).trimmed();
+        } else {
+            u.title = clean;
+        }
+        u.status = "todo";
+        u.order = ++maxOrder;
+        m_syllabusUnits.append(u);
+        ++added;
+    }
+    if (added > 0) {
+        commitMutation();
+        setStatus(tr("Added %n syllabus units.", "", added));
+    } else {
+        m_undoStack.removeLast();
+        emit historyChanged();
+    }
+    return added;
+}
+
+bool Backend::cycleSyllabusStatus(const QString &unitId) {
+    for (const auto &u : m_syllabusUnits) {
+        if (u.id == unitId) {
+            const QString next = u.status == "todo" ? "doing"
+                               : (u.status == "doing" ? "done" : "todo");
+            return setSyllabusStatus(unitId, next);
+        }
+    }
+    return false;
+}
+
+bool Backend::setSyllabusStatus(const QString &unitId, const QString &status) {
+    if (status != "todo" && status != "doing" && status != "done")
+        return false;
+    for (auto &u : m_syllabusUnits) {
+        if (u.id == unitId) {
+            if (u.status == status)
+                return true;
+            pushUndoSnapshot();
+            u.status = status;
+            commitMutation();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Backend::deleteSyllabusUnit(const QString &unitId) {
+    for (int i = 0; i < m_syllabusUnits.size(); ++i) {
+        if (m_syllabusUnits[i].id == unitId) {
+            pushUndoSnapshot();
+            m_syllabusUnits.removeAt(i);
+            commitMutation();
+            setStatus(tr("Removed syllabus unit."));
+            return true;
+        }
+    }
+    return false;
+}
+
+// Markdown Flashcards
+QString Backend::addFlashcard(const QString &courseId, const QString &front,
+                              const QString &back, const QString &sourceNoteId) {
+    if (front.trimmed().isEmpty() || back.trimmed().isEmpty()) {
+        setError(tr("Both front and back are required for a flashcard."));
+        return {};
+    }
+    pushUndoSnapshot();
+    Flashcard f;
+    f.id = makeId();
+    f.courseId = courseId;
+    f.front = front.trimmed();
+    f.back = back.trimmed();
+    f.sourceNoteId = sourceNoteId;
+    f.nextReviewDate = now().date().toString(Qt::ISODate);
+    m_flashcards.append(f);
+    commitMutation();
+    setStatus(tr("Added flashcard."));
+    return f.id;
+}
+
+bool Backend::reviewFlashcard(const QString &cardId, int rating) {
+    for (auto &f : m_flashcards) {
+        if (f.id == cardId) {
+            pushUndoSnapshot();
+            const QDate today = now().date();
+            ++f.reviewCount;
+            if (rating <= 1) {
+                f.confidence = 1;
+                f.nextReviewDate = today.toString(Qt::ISODate);
+            } else if (rating == 2) {
+                f.confidence = 2;
+                f.nextReviewDate = today.addDays(1).toString(Qt::ISODate);
+            } else {
+                f.confidence = 3;
+                const int interval = std::min(30, 3 * std::max(1, f.reviewCount));
+                f.nextReviewDate = today.addDays(interval).toString(Qt::ISODate);
+            }
+            commitMutation();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Backend::deleteFlashcard(const QString &cardId) {
+    for (int i = 0; i < m_flashcards.size(); ++i) {
+        if (m_flashcards[i].id == cardId) {
+            pushUndoSnapshot();
+            m_flashcards.removeAt(i);
+            commitMutation();
+            setStatus(tr("Deleted flashcard."));
+            return true;
+        }
+    }
+    return false;
+}
+
+// Alarms
+QString Backend::addAlarm(const QString &title, const QString &timeHHMM,
+                          const QString &repeat, const QString &courseId) {
+    const QTime t = QTime::fromString(timeHHMM.trimmed(), "HH:mm");
+    if (title.trimmed().isEmpty() || !t.isValid()) {
+        setError(tr("Alarm title and valid HH:mm time are required."));
+        return {};
+    }
+    pushUndoSnapshot();
+    Alarm a;
+    a.id = makeId();
+    a.title = title.trimmed();
+    a.timeHHMM = t.toString("HH:mm");
+    a.repeat = repeat.trimmed().isEmpty() ? "daily" : repeat.trimmed();
+    a.courseId = courseId;
+    a.enabled = true;
+    a.sound = true;
+    m_alarms.append(a);
+    commitMutation();
+    setStatus(tr("Set alarm for %1.").arg(a.timeHHMM));
+    return a.id;
+}
+
+bool Backend::toggleAlarm(const QString &alarmId) {
+    for (auto &a : m_alarms) {
+        if (a.id == alarmId) {
+            pushUndoSnapshot();
+            a.enabled = !a.enabled;
+            commitMutation();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Backend::deleteAlarm(const QString &alarmId) {
+    for (int i = 0; i < m_alarms.size(); ++i) {
+        if (m_alarms[i].id == alarmId) {
+            pushUndoSnapshot();
+            m_alarms.removeAt(i);
+            commitMutation();
+            setStatus(tr("Deleted alarm."));
+            return true;
+        }
+    }
+    return false;
+}
+
+void Backend::stopAlarmLoop() {
+    m_alarmChimeTimer.stop();
+}
+
+void Backend::triggerAlarmOverlay(const QString &id, const QString &title, const QString &subtitle,
+                                  const QString &kind, bool playSound) {
+    m_activeAlarm.clear();
+    m_activeAlarm["id"] = id;
+    m_activeAlarm["title"] = title;
+    m_activeAlarm["subtitle"] = subtitle;
+    m_activeAlarm["kind"] = kind;
+    m_activeAlarm["soundProfile"] = m_alarmSoundProfile;
+    m_activeAlarm["timeLabel"] = now().toString("HH:mm");
+    emit alarmChanged();
+    emit alarmTakeoverRequested(true);
+
+    if (playSound && m_alarmSoundEnabled) {
+        m_alarmPlayer.setSoundProfile(m_alarmSoundProfile);
+        m_alarmPlayer.setVolume(m_alarmVolumePercent / 100.0);
+        m_alarmPlayer.ensureChimeFile(false);
+        m_alarmPlayer.playChime();
+        m_alarmChimeTimer.start();
+    } else {
+        m_alarmChimeTimer.stop();
+    }
+    if (m_notificationsEnabled)
+        dispatchNotification(title, subtitle, "critical");
+}
+
+void Backend::dismissActiveAlarm() {
+    stopAlarmLoop();
+    if (m_activeAlarm.isEmpty())
+        return;
+    m_activeAlarm.clear();
+    emit alarmChanged();
+    emit alarmTakeoverRequested(false);
+}
+
+void Backend::snoozeActiveAlarm(int minutes) {
+    stopAlarmLoop();
+    if (m_activeAlarm.isEmpty())
+        return;
+    const QString id = m_activeAlarm.value("id").toString();
+    const QString title = m_activeAlarm.value("title").toString();
+    const int mins = std::clamp(minutes, 1, 60);
+    const QDateTime target = now().addSecs(mins * 60);
+
+    bool found = false;
+    for (auto &a : m_alarms) {
+        if (a.id == id) {
+            a.snoozedUntilIso = target.toString(Qt::ISODate);
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        Alarm snooze;
+        snooze.id = makeId();
+        snooze.title = title;
+        snooze.timeHHMM = target.time().toString("HH:mm");
+        snooze.repeat = "once";
+        snooze.enabled = true;
+        snooze.sound = true;
+        m_alarms.append(snooze);
+    }
+    m_activeAlarm.clear();
+    commitMutation();
+    emit alarmChanged();
+    emit alarmTakeoverRequested(false);
+    setStatus(tr("Snoozed for %n min.", "", mins));
+}
+
+void Backend::triggerTestAlarm() {
+    triggerAlarmOverlay("test-alarm",
+                        tr("Study Alarm Test"),
+                        tr("Sapphire alarm chime & urgent reminder check."),
+                        "alarm",
+                        true);
+}
+
+void Backend::logStudySession(const QString &courseId, int minutes) {
+    if (minutes <= 0)
+        return;
+    const QDateTime cur = now();
+    const QString todayIso = cur.date().toString(Qt::ISODate);
+    if (m_focusDate != todayIso) {
+        m_focusDate = todayIso;
+        m_focusMinutesToday = 0;
+    }
+    m_focusMinutesToday += minutes;
+
+    StudySession ss;
+    ss.id = makeId();
+    ss.courseId = courseId;
+    ss.dateIso = todayIso;
+    ss.minutes = minutes;
+    ss.completedAtIso = cur.toString(Qt::ISODate);
+    m_studySessions.append(ss);
+
+    rebuildDerivedState();
+    saveToDisk();
+    emit focusChanged();
+}
+
+// SICSR Timetable Sync
+void Backend::fetchSicsrBatches() {
+    if (m_busy)
+        return;
+    m_busy = true;
+    emit busyChanged();
+    SicsrClient::fetchBatchOptions(&m_network, this,
+                                   [this](const QVector<SicsrClient::BatchOption> &opts, const QString &err) {
+        m_busy = false;
+        emit busyChanged();
+        if (!err.isEmpty()) {
+            setError(tr("SICSR batch fetch failed: %1").arg(err));
+            return;
+        }
+        m_sicsrAvailableBatches.clear();
+        for (const auto &o : opts) {
+            QVariantMap m;
+            m["code"] = o.code;
+            m["label"] = o.label;
+            m_sicsrAvailableBatches.append(m);
+        }
+        saveToDisk();
+        emit settingsChanged();
+        setStatus(tr("Loaded %n SICSR batches.", "", opts.size()));
+    });
+}
+
+void Backend::toggleSicsrBatch(const QString &code) {
+    if (code.isEmpty())
+        return;
+    if (m_sicsrBatches.contains(code))
+        m_sicsrBatches.removeAll(code);
+    else
+        m_sicsrBatches.append(code);
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::syncSicsrTimetable(const QString &rangeOverride) {
+    if (m_sicsrBatches.isEmpty()) {
+        setError(tr("Pick your SICSR batch/division in Settings (P) first."));
+        return;
+    }
+    if (m_busy)
+        return;
+
+    const QString range = rangeOverride.isEmpty() ? m_sicsrSyncRange : rangeOverride;
+    const QDate today = now().date();
+    QDate fromDate;
+    QDate toDate;
+    if (range == "week") {
+        fromDate = today.addDays(-(today.dayOfWeek() - 1));
+        toDate = fromDate.addDays(6);
+    } else {
+        fromDate = today.addDays(-120);
+        toDate = today.addDays(60);
+    }
+
+    QStringList codes = m_sicsrBatches;
+    if (!codes.contains("x"))
+        codes.append("x"); // Always include EXAM bookings
+
+    m_busy = true;
+    emit busyChanged();
+    SicsrClient::fetchWeekTimetable(&m_network, this, codes, fromDate, toDate,
+                                    [this, range, today](const QVector<SicsrClient::MrbsEntry> &entries, const QString &err) {
+        m_busy = false;
+        emit busyChanged();
+        if (!err.isEmpty()) {
+            setError(tr("SICSR timetable sync failed: %1").arg(err));
+            return;
+        }
+        if (entries.isEmpty()) {
+            setStatus(tr("No SICSR bookings found in %1 window.").arg(range));
+            return;
+        }
+
+        if (range == "latest") {
+            // Find the latest ISO week that has non-exam class entries, plus keep upcoming EXAMs.
+            int bestYear = -1;
+            int bestWeek = -1;
+            for (const auto &e : entries) {
+                if (e.isExam || e.typeLabel.compare("BREAK", Qt::CaseInsensitive) == 0
+                    || e.courseTitle.compare("BREAK", Qt::CaseInsensitive) == 0)
+                    continue;
+                int wy = 0;
+                const int wn = e.startTime.date().weekNumber(&wy);
+                if (wy > bestYear || (wy == bestYear && wn > bestWeek)) {
+                    bestYear = wy;
+                    bestWeek = wn;
+                }
+            }
+
+            QVector<SicsrClient::MrbsEntry> filtered;
+            for (const auto &e : entries) {
+                if (e.isExam) {
+                    if (e.startTime.date() >= today.addDays(-1))
+                        filtered.append(e);
+                    continue;
+                }
+                int wy = 0;
+                const int wn = e.startTime.date().weekNumber(&wy);
+                if (wy == bestYear && wn == bestWeek)
+                    filtered.append(e);
+            }
+            if (filtered.isEmpty()) {
+                setStatus(tr("No SICSR lectures or exams found in active window."));
+                return;
+            }
+            importSicsrEntries(filtered);
+            return;
+        }
+
+        importSicsrEntries(entries);
+    });
+}
+
+int Backend::importSicsrEntries(const QVector<SicsrClient::MrbsEntry> &entries) {
+    if (entries.isEmpty())
+        return 0;
+
+    pushUndoSnapshot();
+    int imported = 0;
+
+    for (const auto &e : entries) {
+        if (e.courseTitle.isEmpty())
+            continue;
+        // Skip break markers
+        if (e.typeLabel.compare("BREAK", Qt::CaseInsensitive) == 0
+            || e.courseTitle.compare("BREAK", Qt::CaseInsensitive) == 0)
+            continue;
+
+        // Find matching existing course by exact name, code, or substring
+        QString courseId;
+        for (auto &c : m_courses) {
+            if (c.name.compare(e.courseTitle, Qt::CaseInsensitive) == 0
+                || c.code.compare(e.courseCode, Qt::CaseInsensitive) == 0) {
+                courseId = c.id;
+                if (c.instructor.isEmpty() && !e.instructor.isEmpty())
+                    c.instructor = e.instructor;
+                if (c.room.isEmpty() && !e.room.isEmpty())
+                    c.room = e.room;
+                break;
+            }
+        }
+
+        if (e.isExam) {
+            const QString dueIso = e.startTime.toString("yyyy-MM-dd'T'HH:mm");
+            const QString examUid = QStringLiteral("sicsr-exam:%1:%2").arg(e.courseTitle, dueIso);
+            const bool dupExam = std::any_of(m_tasks.begin(), m_tasks.end(), [&](const Task &t) {
+                return t.uid == examUid || (t.title.compare(e.courseTitle, Qt::CaseInsensitive) == 0 && t.dueIso == dueIso);
+            });
+            if (!dupExam) {
+                Task t;
+                t.id = makeId();
+                t.courseId = courseId.isEmpty() ? matchCourseIdForText(e.briefDescription, {}) : courseId;
+                t.title = e.courseTitle;
+                t.kind = "Exam";
+                t.dueIso = dueIso;
+                t.notes = e.room.isEmpty() ? e.briefDescription : QStringLiteral("Room %1 · %2").arg(e.room, e.briefDescription);
+                t.uid = examUid;
+                m_tasks.append(t);
+                ++imported;
+            }
+            continue;
+        }
+
+        if (courseId.isEmpty()) {
+            Course c;
+            c.id = makeId();
+            c.code = e.courseCode;
+            // Disambiguate code collision
+            for (const auto &existing : m_courses) {
+                if (existing.code.compare(c.code, Qt::CaseInsensitive) == 0) {
+                    c.code = c.code + QString::number(m_courses.size() + 1);
+                    break;
+                }
+            }
+            c.name = e.courseTitle;
+            c.instructor = e.instructor;
+            c.room = e.room;
+            c.color = pickCoursePaletteColor(m_courses.size());
+            c.credits = 3.0;
+            c.minAttendance = 75;
+            c.moodleCourseUrl = m_moodleUrl;
+            m_courses.append(c);
+            courseId = c.id;
+            ++imported;
+        }
+
+        const QString startStr = e.startTime.time().toString("HH:mm");
+        const QString endStr = e.endTime.time().toString("HH:mm");
+        const int dow = e.dayOfWeek;
+        const bool dupSlot = std::any_of(m_slots.begin(), m_slots.end(), [&](const Slot &s) {
+            return s.courseId == courseId && s.dayOfWeek == dow && s.startTime == startStr;
+        });
+        if (!dupSlot) {
+            Slot s;
+            s.id = makeId();
+            s.courseId = courseId;
+            s.dayOfWeek = dow;
+            s.startTime = startStr;
+            s.endTime = endStr;
+            s.room = e.room;
+            s.kind = e.courseTitle.contains("Lab", Qt::CaseInsensitive) ? "Lab" : "Lecture";
+            m_slots.append(s);
+            ++imported;
+        }
+    }
+
+    if (imported > 0) {
+        commitMutation();
+        setStatus(tr("Synced %n items from SICSR timetable.", "", imported));
+    } else {
+        m_undoStack.removeLast();
+        emit historyChanged();
+        setStatus(tr("SICSR timetable is already up to date."));
+    }
+    return imported;
+}
+
+int Backend::importSicsrCsv(const QString &csvText) {
+    return importSicsrEntries(SicsrClient::parseReportCsv(csvText));
+}
+
+int Backend::importMoodleScrapedJson(const QString &jsonStr) {
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonStr.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return 0;
+
+    const QJsonObject root = doc.object();
+    const QJsonArray coursesArr = root.value("courses").toArray();
+    const QJsonArray eventsArr = root.value("events").toArray();
+    if (coursesArr.isEmpty() && eventsArr.isEmpty()) {
+        setStatus(tr("No courses or deadlines detected on this Moodle page."));
+        return 0;
+    }
+
+    pushUndoSnapshot();
+    int imported = 0;
+
+    for (const auto &v : coursesArr) {
+        const QJsonObject o = v.toObject();
+        const QString name = o.value("name").toString().trimmed();
+        const QString url = o.value("url").toString().trimmed();
+        if (name.isEmpty())
+            continue;
+        bool matched = false;
+        for (auto &c : m_courses) {
+            if (c.name.compare(name, Qt::CaseInsensitive) == 0
+                || (!c.code.isEmpty() && name.contains(c.code, Qt::CaseInsensitive))) {
+                if (c.moodleCourseUrl.isEmpty() && !url.isEmpty())
+                    c.moodleCourseUrl = url;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            Course c;
+            c.id = makeId();
+            QString dummyTitle, derivedCode, dummyInstr;
+            SicsrClient::parseBriefDescription(name, &dummyTitle, &derivedCode, &dummyInstr);
+            c.code = derivedCode;
+            c.name = name;
+            c.color = pickCoursePaletteColor(m_courses.size());
+            c.credits = 3.0;
+            c.minAttendance = 75;
+            c.moodleCourseUrl = url;
+            m_courses.append(c);
+            ++imported;
+        }
+    }
+
+    for (const auto &v : eventsArr) {
+        const QJsonObject o = v.toObject();
+        const QString title = o.value("title").toString().trimmed();
+        const QString courseName = o.value("courseName").toString().trimmed();
+        QString dueIso = o.value("dueIso").toString().trimmed();
+        const QString dueText = o.value("dueText").toString().trimmed();
+        if (dueIso.isEmpty() && !dueText.isEmpty()) {
+            // Try parsing YYYY-MM-DD or "27 Nov" / "November 27" snippets
+            const QDateTime parsed = QDateTime::fromString(dueText, Qt::ISODate);
+            if (parsed.isValid()) {
+                dueIso = parsed.toString("yyyy-MM-dd'T'HH:mm");
+            } else {
+                const QRegularExpression ymdRe("(\\d{4}-\\d{2}-\\d{2})");
+                const auto m = ymdRe.match(dueText);
+                if (m.hasMatch())
+                    dueIso = m.captured(1) + "T23:59";
+                else
+                    dueIso = dueText;
+            }
+        }
+        const QString url = o.value("url").toString().trimmed();
+        if (title.isEmpty())
+            continue;
+        const bool dup = std::any_of(m_tasks.begin(), m_tasks.end(), [&](const Task &t) {
+            return (t.title.compare(title, Qt::CaseInsensitive) == 0 && t.dueIso == dueIso)
+                   || (!url.isEmpty() && t.url == url);
+        });
+        if (dup)
+            continue;
+        Task t;
+        t.id = makeId();
+        t.courseId = matchCourseIdForText(courseName + " " + title, {});
+        t.title = title;
+        const QString lower = title.toLower();
+        t.kind = lower.contains("quiz") ? "Quiz" : (lower.contains("exam") ? "Exam" : "Assignment");
+        t.dueIso = dueIso;
+        t.url = url;
+        m_tasks.append(t);
+        ++imported;
+    }
+
+    if (imported > 0) {
+        commitMutation();
+        setStatus(tr("Synced %n items from Moodle session.", "", imported));
+    } else {
+        m_undoStack.removeLast();
+        emit historyChanged();
+        setStatus(tr("Moodle session already up to date."));
+    }
+    return imported;
+}
+
+QString Backend::effectiveAiApiKey() const {
+    if (!m_aiApiKey.isEmpty())
+        return m_aiApiKey;
+    if (m_aiProvider == "openai")
+        return qEnvironmentVariable("OPENAI_API_KEY");
+    return qEnvironmentVariable("GEMINI_API_KEY");
+}
+
+void Backend::applyHeuristicMailGist() {
+    auto classify = [](const QString &haystack) -> QString {
+        const QString h = haystack.toLower();
+        if (h.contains("exam") || h.contains("backlog") || h.contains("hall ticket") || h.contains("seat") || h.contains("midterm") || h.contains("endsem"))
+            return "EXAM";
+        if (h.contains("deadline") || h.contains("due") || h.contains("submit") || h.contains("assignment") || h.contains("quiz") || h.contains("moodle"))
+            return "DEADLINE";
+        if (h.contains("placement") || h.contains("intern") || h.contains("resume") || h.contains("recruit") || h.contains("drive"))
+            return "PLACEMENT";
+        if (h.contains("dr.") || h.contains("prof") || h.contains("faculty") || h.contains("hod") || h.contains("lecturer") || h.contains("class cancelled") || h.contains("rescheduled"))
+            return "FACULTY";
+        if (h.contains("notice") || h.contains("circular") || h.contains("fee") || h.contains("timetable") || h.contains("schedule"))
+            return "NOTICE";
+        return "GENERAL";
+    };
+
+    int urgentCount = 0;
+    QStringList highlights;
+    for (auto &m : m_mailItems) {
+        if (m.dismissed)
+            continue;
+        const QString hay = m.sender + " " + m.subject + " " + m.snippet;
+        if (m.category.isEmpty() || m.category == "GENERAL")
+            m.category = classify(hay);
+        if (m.summary.isEmpty()) {
+            QString base = m.snippet.isEmpty() ? m.subject : m.snippet;
+            base.replace(QRegularExpression("\\s+"), " ");
+            if (base.size() > 110)
+                base = base.left(107).trimmed() + "...";
+            m.summary = base;
+        }
+        if (m.category == "EXAM" || m.category == "DEADLINE" || m.category == "FACULTY" || m.unread) {
+            ++urgentCount;
+            if (highlights.size() < 2)
+                highlights.append(QStringLiteral("[%1] %2").arg(m.category, m.subject.left(52)));
+        }
+    }
+
+    if (m_mailItems.isEmpty()) {
+        m_mailDigest.clear();
+    } else if (highlights.isEmpty()) {
+        m_mailDigest = tr("%n inbox messages synced — no urgent academic deadlines detected.", "", m_mailItems.size());
+    } else {
+        m_mailDigest = tr("%1 priority items: %2").arg(urgentCount).arg(highlights.join(" · "));
+    }
+}
+
+int Backend::importGmailScrapedJson(const QString &jsonStr) {
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonStr.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return 0;
+
+    const QJsonArray arr = doc.object().value("emails").toArray();
+    if (arr.isEmpty()) {
+        setStatus(tr("No Gmail rows found on current page (open Inbox first)."));
+        return 0;
+    }
+
+    QHash<QString, MailItem> existingByKey;
+    for (const auto &old : m_mailItems) {
+        const QString key = (old.sender + "|" + old.subject).toLower();
+        existingByKey.insert(key, old);
+    }
+
+    QVector<MailItem> updated;
+    updated.reserve(arr.size());
+    int count = 0;
+
+    for (const auto &v : arr) {
+        const QJsonObject o = v.toObject();
+        const QString sender = o.value("sender").toString().trimmed();
+        const QString subject = o.value("subject").toString().trimmed();
+        const QString snippet = o.value("snippet").toString().trimmed();
+        const QString dateLabel = o.value("dateLabel").toString().trimmed();
+        const QString threadUrl = o.value("threadUrl").toString().trimmed();
+        const bool unread = o.value("unread").toBool(false);
+        if (subject.isEmpty() && sender.isEmpty())
+            continue;
+
+        const QString key = (sender + "|" + subject).toLower();
+        MailItem item;
+        if (existingByKey.contains(key)) {
+            item = existingByKey.value(key);
+            item.unread = unread;
+            if (!snippet.isEmpty())
+                item.snippet = snippet;
+            if (!dateLabel.isEmpty())
+                item.dateLabel = dateLabel;
+            if (!threadUrl.isEmpty())
+                item.threadUrl = threadUrl;
+        } else {
+            item.id = makeId();
+            item.sender = sender;
+            item.subject = subject;
+            item.snippet = snippet;
+            item.dateLabel = dateLabel;
+            item.threadUrl = threadUrl;
+            item.unread = unread;
+        }
+        updated.append(item);
+        ++count;
+    }
+
+    if (updated.isEmpty())
+        return 0;
+
+    // Keep previously dismissed keys dismissed if they weren't re-matched above
+    m_mailItems = updated;
+    m_mailLastSyncedIso = now().toString(Qt::ISODate);
+    applyHeuristicMailGist();
+    rebuildDerivedState();
+    saveToDisk();
+    setStatus(tr("Synced %n emails from Gmail.", "", count));
+
+    if (!effectiveAiApiKey().isEmpty() || !m_aiEndpoint.isEmpty())
+        summarizeMailWithAi();
+
+    return count;
+}
+
+void Backend::summarizeMailWithAi() {
+    if (m_aiBusy)
+        return;
+
+    QJsonArray payloadItems;
+    for (const auto &m : m_mailItems) {
+        if (m.dismissed)
+            continue;
+        QJsonObject o;
+        o["id"] = m.id;
+        o["sender"] = m.sender;
+        o["subject"] = m.subject;
+        o["snippet"] = m.snippet;
+        o["date"] = m.dateLabel;
+        o["unread"] = m.unread;
+        payloadItems.append(o);
+        if (payloadItems.size() >= 14)
+            break;
+    }
+    if (payloadItems.isEmpty()) {
+        setStatus(tr("Open Gmail in Portal first to sync emails before summarizing."));
+        return;
+    }
+
+    const QString apiKey = effectiveAiApiKey();
+    const bool customLocalEndpoint = !m_aiEndpoint.isEmpty();
+    if (apiKey.isEmpty() && !customLocalEndpoint) {
+        applyHeuristicMailGist();
+        rebuildDerivedState();
+        saveToDisk();
+        setStatus(tr("Applied offline mail gist (add AI API key in Settings for LLM summaries)."));
+        return;
+    }
+
+    const QString todayStr = now().date().toString(Qt::ISODate);
+    const QString styleHint = (m_aiSummaryStyle == "terse")
+                                  ? QStringLiteral("<=8 word ultra-terse bullet")
+                                  : ((m_aiSummaryStyle == "detailed")
+                                         ? QStringLiteral("<=24 word detailed summary with key action/context")
+                                         : QStringLiteral("<=14 word actionable summary"));
+    const QString promptText = QStringLiteral(
+        "Today is %1. You are Sapphire, a terse college student assistant. "
+        "Summarize these inbox emails into strict JSON ONLY (no markdown fences) with schema:\n"
+        "{\"digest\":\"1-2 crisp sentences highlighting urgent exams, deadlines, faculty notices, or placements\","
+        "\"items\":[{\"id\":\"...\",\"category\":\"EXAM|DEADLINE|FACULTY|PLACEMENT|NOTICE|GENERAL\","
+        "\"summary\":\"%2\",\"dueIso\":\"YYYY-MM-DDTHH:mm or empty string\"}]}\n"
+        "Emails JSON:\n%3")
+        .arg(todayStr, styleHint, QString::fromUtf8(QJsonDocument(payloadItems).toJson(QJsonDocument::Compact)));
+
+    QUrl endpointUrl;
+    QNetworkRequest req;
+    QByteArray bodyBytes;
+
+    if (m_aiProvider == "openai") {
+        const QString ep = m_aiEndpoint.isEmpty() ? QStringLiteral("https://api.openai.com/v1/chat/completions") : m_aiEndpoint;
+        endpointUrl = QUrl(ep);
+        req = QNetworkRequest(endpointUrl);
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        if (!apiKey.isEmpty())
+            req.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
+
+        QJsonObject sysMsg{{"role", "system"}, {"content", "Return valid JSON only."}};
+        QJsonObject usrMsg{{"role", "user"}, {"content", promptText}};
+        QJsonObject body;
+        body["model"] = m_aiModel.isEmpty() ? QStringLiteral("gpt-4o-mini") : m_aiModel;
+        body["temperature"] = 0.2;
+        body["messages"] = QJsonArray{sysMsg, usrMsg};
+        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    } else {
+        const QString model = m_aiModel.isEmpty() ? QStringLiteral("gemini-2.5-flash") : m_aiModel;
+        const QString base = m_aiEndpoint.isEmpty()
+                                 ? QStringLiteral("https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent").arg(model)
+                                 : m_aiEndpoint;
+        QUrl url(base);
+        if (!apiKey.isEmpty())
+            url.setQuery("key=" + QUrl::toPercentEncoding(apiKey));
+        endpointUrl = url;
+        req = QNetworkRequest(endpointUrl);
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+
+        QJsonObject part{{"text", promptText}};
+        QJsonObject content{{"parts", QJsonArray{part}}};
+        QJsonObject genCfg{{"temperature", 0.2}, {"responseMimeType", "application/json"}};
+        QJsonObject body;
+        body["contents"] = QJsonArray{content};
+        body["generationConfig"] = genCfg;
+        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    }
+
+    req.setTransferTimeout(25000);
+    m_aiBusy = true;
+    emit busyChanged();
+
+    QNetworkReply *reply = m_network.post(req, bodyBytes);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_aiBusy = false;
+        emit busyChanged();
+        reply->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            setError(tr("AI mail gist failed: %1").arg(reply->errorString()));
+            return;
+        }
+
+        const QByteArray raw = reply->readAll();
+        const QJsonDocument respDoc = QJsonDocument::fromJson(raw);
+        const QJsonObject respObj = respDoc.object();
+
+        QString textOut;
+        if (respObj.contains("candidates")) {
+            const QJsonArray cands = respObj.value("candidates").toArray();
+            if (!cands.isEmpty()) {
+                const QJsonArray parts = cands.first().toObject().value("content").toObject().value("parts").toArray();
+                if (!parts.isEmpty())
+                    textOut = parts.first().toObject().value("text").toString();
+            }
+        } else if (respObj.contains("choices")) {
+            const QJsonArray choices = respObj.value("choices").toArray();
+            if (!choices.isEmpty())
+                textOut = choices.first().toObject().value("message").toObject().value("content").toString();
+        }
+
+        textOut = textOut.trimmed();
+        if (textOut.startsWith("```")) {
+            const int nl = textOut.indexOf('\n');
+            if (nl > 0)
+                textOut = textOut.mid(nl + 1);
+            if (textOut.endsWith("```"))
+                textOut.chop(3);
+            textOut = textOut.trimmed();
+        }
+        const int firstBrace = textOut.indexOf('{');
+        const int lastBrace = textOut.lastIndexOf('}');
+        if (firstBrace >= 0 && lastBrace > firstBrace)
+            textOut = textOut.mid(firstBrace, lastBrace - firstBrace + 1);
+
+        QJsonParseError parseErr;
+        const QJsonDocument parsed = QJsonDocument::fromJson(textOut.toUtf8(), &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !parsed.isObject()) {
+            setError(tr("AI returned unexpected format; using local mail gist."));
+            return;
+        }
+
+        const QJsonObject gistObj = parsed.object();
+        const QString digest = gistObj.value("digest").toString().trimmed();
+        if (!digest.isEmpty())
+            m_mailDigest = digest;
+
+        QHash<QString, QJsonObject> updatesById;
+        for (const auto &v : gistObj.value("items").toArray()) {
+            const QJsonObject o = v.toObject();
+            updatesById.insert(o.value("id").toString(), o);
+        }
+        for (auto &m : m_mailItems) {
+            if (!updatesById.contains(m.id))
+                continue;
+            const QJsonObject u = updatesById.value(m.id);
+            const QString cat = u.value("category").toString().trimmed().toUpper();
+            if (!cat.isEmpty())
+                m.category = cat;
+            const QString sum = u.value("summary").toString().trimmed();
+            if (!sum.isEmpty())
+                m.summary = sum;
+            const QString due = u.value("dueIso").toString().trimmed();
+            if (!due.isEmpty())
+                m.actionDateIso = due;
+        }
+
+        rebuildDerivedState();
+        saveToDisk();
+        setStatus(tr("Updated AI Mail Gist."));
+    });
+}
+
+QString Backend::convertMailToTask(const QString &mailId) {
+    for (auto &m : m_mailItems) {
+        if (m.id == mailId) {
+            const QString courseId = matchCourseIdForText(m.subject + " " + m.summary + " " + m.snippet, {});
+            const QString due = m.actionDateIso.isEmpty()
+                                    ? now().date().addDays(1).toString("yyyy-MM-dd") + "T23:59"
+                                    : m.actionDateIso;
+            const QString kind = (m.category == "EXAM") ? "Exam" : "Assignment";
+            const QString notes = QStringLiteral("From %1: %2").arg(m.sender, m.summary.isEmpty() ? m.snippet : m.summary);
+            const QString tid = addTask(courseId, m.subject, kind, due, m.threadUrl, notes);
+            if (!tid.isEmpty()) {
+                m.convertedToTask = true;
+                rebuildDerivedState();
+                saveToDisk();
+            }
+            return tid;
+        }
+    }
+    return {};
+}
+
+bool Backend::dismissMailItem(const QString &mailId) {
+    for (auto &m : m_mailItems) {
+        if (m.id == mailId) {
+            m.dismissed = true;
+            rebuildDerivedState();
+            saveToDisk();
+            return true;
+        }
+    }
+    return false;
+}
+
+void Backend::clearMailGist() {
+    m_mailItems.clear();
+    m_mailDigest.clear();
+    m_mailLastSyncedIso.clear();
+    rebuildDerivedState();
+    saveToDisk();
+    setStatus(tr("Cleared mail gist."));
+}
+
+QString Backend::formatClockTime(const QString &hhmm) const {
+    if (m_use24HourClock)
+        return hhmm;
+    const QTime t = QTime::fromString(hhmm.trimmed(), "HH:mm");
+    return t.isValid() ? t.toString("h:mm AP") : hhmm;
+}
+
+void Backend::clearWebCache() {
+    QDir cacheDir(webEngineProfilePath() + "/cache");
+    if (cacheDir.exists())
+        cacheDir.removeRecursively();
+    setStatus(tr("Cleared portal web cache."));
+}
+
+void Backend::testAiConnection() {
+    const QString apiKey = effectiveAiApiKey();
+    const bool customLocal = !m_aiEndpoint.isEmpty();
+    if (apiKey.isEmpty() && !customLocal) {
+        setError(tr("Add an AI API key or custom endpoint first."));
+        return;
+    }
+    if (m_aiBusy)
+        return;
+
+    QNetworkRequest req;
+    QByteArray bodyBytes;
+    if (m_aiProvider == "openai") {
+        const QString ep = m_aiEndpoint.isEmpty() ? QStringLiteral("https://api.openai.com/v1/chat/completions") : m_aiEndpoint;
+        req = QNetworkRequest(QUrl(ep));
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        if (!apiKey.isEmpty())
+            req.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
+        QJsonObject msg{{"role", "user"}, {"content", "Reply with OK"}};
+        QJsonObject body{{"model", m_aiModel.isEmpty() ? QStringLiteral("gpt-4o-mini") : m_aiModel},
+                         {"max_tokens", 8},
+                         {"messages", QJsonArray{msg}}};
+        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    } else {
+        const QString model = m_aiModel.isEmpty() ? QStringLiteral("gemini-2.5-flash") : m_aiModel;
+        const QString base = m_aiEndpoint.isEmpty()
+                                 ? QStringLiteral("https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent").arg(model)
+                                 : m_aiEndpoint;
+        QUrl url(base);
+        if (!apiKey.isEmpty())
+            url.setQuery("key=" + QUrl::toPercentEncoding(apiKey));
+        req = QNetworkRequest(url);
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        QJsonObject part{{"text", "Reply with OK"}};
+        QJsonObject content{{"parts", QJsonArray{part}}};
+        QJsonObject body{{"contents", QJsonArray{content}}};
+        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    }
+
+    req.setTransferTimeout(15000);
+    m_aiBusy = true;
+    emit busyChanged();
+    QNetworkReply *reply = m_network.post(req, bodyBytes);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_aiBusy = false;
+        emit busyChanged();
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            setError(tr("AI check failed: %1").arg(reply->errorString()));
+            return;
+        }
+        setStatus(tr("AI API connection verified."));
+    });
+}
+
+QString Backend::matchCourseIdForText(const QString &text, const QString &fallbackId) const {
+    const QString upper = text.toUpper();
+    for (const auto &c : m_courses) {
+        const QString code = c.code.toUpper();
+        if (!code.isEmpty() && upper.contains(code))
+            return c.id;
+        QString compact = code;
+        compact.remove(' ');
+        if (compact.size() >= 3 && upper.contains(compact))
+            return c.id;
+        if (!c.name.isEmpty() && upper.contains(c.name.toUpper()))
+            return c.id;
+    }
+    return fallbackId;
+}
+
+int Backend::importIcsContent(const QString &icsText, const QString &defaultCourseId) {
+    QString normalized = icsText;
+    normalized.replace("\r\n", "\n");
+    normalized.replace(QRegularExpression("\n[ \t]"), "");
+    const QStringList lines = normalized.split('\n');
+
+    struct RawEvent {
+        QString uid, summary, dtStart, dtEnd, location, description, url, rrule, categories;
+    };
+    QVector<RawEvent> events;
+    RawEvent current;
+    bool inEvent = false;
+
+    for (const QString &line : lines) {
+        if (line == "BEGIN:VEVENT") {
+            inEvent = true;
+            current = RawEvent{};
+            continue;
+        }
+        if (line == "END:VEVENT") {
+            if (inEvent && !current.summary.isEmpty())
+                events.append(current);
+            inEvent = false;
+            continue;
+        }
+        if (!inEvent)
+            continue;
+        const int colon = line.indexOf(':');
+        if (colon <= 0)
+            continue;
+        const QString key = line.left(colon).section(';', 0, 0).toUpper();
+        const QString value = line.mid(colon + 1);
+        if (key == "UID") current.uid = value.trimmed();
+        else if (key == "SUMMARY") current.summary = unescapeIcsText(value);
+        else if (key == "DTSTART") current.dtStart = value.trimmed();
+        else if (key == "DTEND") current.dtEnd = value.trimmed();
+        else if (key == "LOCATION") current.location = unescapeIcsText(value);
+        else if (key == "DESCRIPTION") current.description = unescapeIcsText(value);
+        else if (key == "URL") current.url = value.trimmed();
+        else if (key == "RRULE") current.rrule = value.trimmed();
+        else if (key == "CATEGORIES") current.categories = unescapeIcsText(value);
+    }
+
+    if (events.isEmpty())
+        return 0;
+
+    QSet<QString> existingUids;
+    for (const auto &t : m_tasks)
+        if (!t.uid.isEmpty())
+            existingUids.insert(t.uid);
+
+    int imported = 0;
+    pushUndoSnapshot();
+    for (const auto &ev : events) {
+        const QDateTime start = parseIcsDateTime(ev.dtStart);
+        if (!start.isValid())
+            continue;
+        const QString matchedCourse = matchCourseIdForText(
+            ev.summary + " " + ev.categories, defaultCourseId);
+
+        if (ev.rrule.contains("FREQ=WEEKLY", Qt::CaseInsensitive) && !matchedCourse.isEmpty()) {
+            const QDateTime end = parseIcsDateTime(ev.dtEnd);
+            const QString startStr = start.time().toString("HH:mm");
+            const QString endStr = end.isValid() && end.time() > start.time()
+                                       ? end.time().toString("HH:mm")
+                                       : start.time().addSecs(3600).toString("HH:mm");
+            const int dow = start.date().dayOfWeek();
+            const bool duplicate = std::any_of(m_slots.begin(), m_slots.end(), [&](const Slot &s) {
+                return s.courseId == matchedCourse && s.dayOfWeek == dow && s.startTime == startStr;
+            });
+            if (!duplicate) {
+                Slot s;
+                s.id = makeId();
+                s.courseId = matchedCourse;
+                s.dayOfWeek = dow;
+                s.startTime = startStr;
+                s.endTime = endStr;
+                s.room = ev.location;
+                s.kind = "Lecture";
+                m_slots.append(s);
+                ++imported;
+            }
+            continue;
+        }
+
+        if (!ev.uid.isEmpty() && existingUids.contains(ev.uid))
+            continue;
+        Task t;
+        t.id = makeId();
+        t.courseId = matchedCourse;
+        t.title = ev.summary;
+        const QString lower = ev.summary.toLower();
+        if (lower.contains("exam") || lower.contains("midterm") || lower.contains("final"))
+            t.kind = "Exam";
+        else if (lower.contains("quiz"))
+            t.kind = "Quiz";
+        else
+            t.kind = "Assignment";
+        t.dueIso = start.toString("yyyy-MM-dd'T'HH:mm");
+        t.url = ev.url;
+        t.notes = ev.description;
+        t.uid = ev.uid;
+        m_tasks.append(t);
+        if (!ev.uid.isEmpty())
+            existingUids.insert(ev.uid);
+        ++imported;
+    }
+
+    if (imported > 0) {
+        commitMutation();
+        setStatus(tr("Imported %n calendar items.", "", imported));
+    } else {
+        m_undoStack.removeLast();
+        emit historyChanged();
+        setStatus(tr("Calendar is already up to date."));
+    }
+    return imported;
+}
+
+bool Backend::importIcsFromFile(const QString &path, const QString &defaultCourseId) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        setError(tr("Could not open calendar file: %1").arg(file.errorString()));
+        return false;
+    }
+    const int count = importIcsContent(QString::fromUtf8(file.readAll()), defaultCourseId);
+    if (count == 0 && m_errorMessage.isEmpty())
+        setStatus(tr("No new events found in %1.").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
+void Backend::pickAndImportIcs() {
+    if (!m_picker) {
+        setError(tr("File picker is unavailable."));
+        return;
+    }
+    m_picker->openFile(tr("Import Moodle / College Calendar (.ics)"),
+                       tr("iCalendar (*.ics)"), "*.ics",
+                       [this](const QString &path, const QString &err) {
+                           if (!err.isEmpty()) {
+                               setError(err);
+                               return;
+                           }
+                           if (!path.isEmpty())
+                               importIcsFromFile(path);
+                       });
+}
+
+void Backend::syncMoodleFeed() {
+    if (m_moodleFeedUrl.isEmpty()) {
+        setError(tr("Set a Moodle iCal export URL in Portals first."));
+        return;
+    }
+    const QUrl url(m_moodleFeedUrl);
+    if (!isAllowedExternalScheme(url)) {
+        setError(tr("Moodle feed URL must start with http:// or https://."));
+        return;
+    }
+    if (m_busy)
+        return;
+
+    m_busy = true;
+    emit busyChanged();
+    QNetworkRequest req(url);
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_busy = false;
+        emit busyChanged();
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            setError(tr("Moodle sync failed: %1").arg(reply->errorString()));
+            return;
+        }
+        importIcsContent(QString::fromUtf8(reply->readAll()));
+    });
+}
+
+bool Backend::exportDataToFile(const QString &path) const {
+    QString err;
+    if (!writeAtomicJson(path, exportSnapshot(), &err)) {
+        const_cast<Backend *>(this)->setError(tr("Export failed: %1").arg(err));
+        return false;
+    }
+    const_cast<Backend *>(this)->setStatus(tr("Exported semester data."));
+    return true;
+}
+
+void Backend::pickAndExportData() {
+    if (!m_picker) {
+        setError(tr("File picker is unavailable."));
+        return;
+    }
+    m_picker->saveFile(tr("Export Sapphire Backup"), "sapphire-semester.json",
+                       tr("JSON (*.json)"), "*.json",
+                       [this](const QString &path, const QString &err) {
+                           if (!err.isEmpty()) {
+                               setError(err);
+                               return;
+                           }
+                           if (!path.isEmpty())
+                               exportDataToFile(path);
+                       });
+}
+
+bool Backend::openExternalUrl(const QString &rawUrl) {
+    const QString trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty()) {
+        setError(tr("No URL configured yet."));
+        return false;
+    }
+    const QUrl url(trimmed);
+    if (!isAllowedExternalScheme(url)) {
+        setError(tr("URL must start with http://, https://, or mailto:."));
+        return false;
+    }
+    return QDesktopServices::openUrl(url);
+}
+
+bool Backend::mailInstructor(const QString &courseId) {
+    const Course *c = findCourse(courseId);
+    if (!c || c->instructorEmail.isEmpty()) {
+        setError(tr("No instructor email saved for this course."));
+        return false;
+    }
+    const QString mailto = QStringLiteral("mailto:%1?subject=%2")
+                               .arg(c->instructorEmail, QUrl::toPercentEncoding(c->code + ": "));
+    return openExternalUrl(mailto);
+}
+
+void Backend::startPauseFocus() {
+    if (m_focusRunning) {
+        m_focusRunning = false;
+        m_focusTimer.stop();
+    } else {
+        if (m_focusSecondsLeft <= 0)
+            m_focusSecondsLeft = m_focusDurationMinutes * 60;
+        m_focusRunning = true;
+        m_focusTimer.start();
+    }
+    emit focusChanged();
+}
+
+void Backend::resetFocus() {
+    m_focusRunning = false;
+    m_focusTimer.stop();
+    m_focusSecondsLeft = m_focusDurationMinutes * 60;
+    emit focusChanged();
+}
+
+void Backend::setFocusMinutes(int minutes) {
+    const int clamped = std::clamp(minutes, 5, 120);
+    m_focusDurationMinutes = clamped;
+    if (!m_focusRunning)
+        m_focusSecondsLeft = clamped * 60;
+    emit focusChanged();
+}
+
+void Backend::setFocusCourseId(const QString &courseId) {
+    if (m_focusCourseId == courseId)
+        return;
+    m_focusCourseId = courseId;
+    emit focusChanged();
+}
+
+QString Backend::focusCourseCode() const {
+    const Course *c = findCourse(m_focusCourseId);
+    return c ? c->code : tr("General");
+}
+
+int Backend::focusMinutesToday() const {
+    const QString todayIso = now().date().toString(Qt::ISODate);
+    return m_focusDate == todayIso ? m_focusMinutesToday : 0;
+}
+
+void Backend::cycleFocusCourse() {
+    if (m_courses.isEmpty()) {
+        setFocusCourseId({});
+        return;
+    }
+    if (m_focusCourseId.isEmpty()) {
+        setFocusCourseId(m_courses.first().id);
+        return;
+    }
+    for (int i = 0; i < m_courses.size(); ++i) {
+        if (m_courses.at(i).id == m_focusCourseId) {
+            setFocusCourseId(i + 1 < m_courses.size() ? m_courses.at(i + 1).id : QString());
+            return;
+        }
+    }
+    setFocusCourseId(m_courses.first().id);
+}
+
+bool Backend::dispatchNotification(const QString &title, const QString &body, const QString &urgency) {
+    if (m_notifyBinary.isEmpty()) {
+        setError(tr("Notification tool notify-send was not found."));
+        return false;
+    }
+    QProcess proc;
+    proc.start(m_notifyBinary, {"-a", "Sapphire", "-u", urgency, title, body});
+    if (!proc.waitForFinished(3000) || proc.exitCode() != 0) {
+        setError(tr("Desktop notification failed."));
+        return false;
+    }
+    return true;
+}
+
+int Backend::checkAndNotify(int leadMinutesOverride) {
+    const int lead = leadMinutesOverride > 0 ? leadMinutesOverride : m_notifyLeadMinutes;
+    const QDateTime current = now();
+    const QDate today = current.date();
+    const QString todayIso = today.toString(Qt::ISODate);
+    const int dow = today.dayOfWeek();
+    const QTime curTime = current.time();
+    int sent = 0;
+
+    // 1. Custom User Alarms (and snoozed alarms)
+    for (auto &a : m_alarms) {
+        if (!a.enabled)
+            continue;
+        bool shouldFire = false;
+        if (!a.snoozedUntilIso.isEmpty()) {
+            const QDateTime snoozeDt = QDateTime::fromString(a.snoozedUntilIso, Qt::ISODate);
+            if (snoozeDt.isValid() && current >= snoozeDt) {
+                shouldFire = true;
+                a.snoozedUntilIso.clear();
+            }
+        } else if (a.lastFiredDate != todayIso) {
+            const bool dayMatch = (a.repeat == "daily" || a.repeat == "once")
+                                  || (a.repeat == "weekdays" && dow <= 5);
+            const QTime alarmTime = QTime::fromString(a.timeHHMM, "HH:mm");
+            if (dayMatch && alarmTime.isValid()) {
+                const int secs = alarmTime.secsTo(curTime);
+                if (secs >= 0 && secs <= 90)
+                    shouldFire = true;
+            }
+        }
+        if (shouldFire) {
+            a.lastFiredDate = todayIso;
+            if (a.repeat == "once")
+                a.enabled = false;
+            const Course *c = findCourse(a.courseId);
+            const QString sub = c ? QStringLiteral("%1 · %2").arg(c->code, a.timeHHMM) : a.timeHHMM;
+            triggerAlarmOverlay(a.id, a.title, sub, "alarm", a.sound);
+            saveToDisk();
+            ++sent;
+        }
+    }
+
+    // 2. Evening Daily Study Goal Check
+    if (!m_goalReminderTime.isEmpty() && focusMinutesToday() < m_dailyStudyGoalMinutes) {
+        const QTime goalTime = QTime::fromString(m_goalReminderTime, "HH:mm");
+        if (goalTime.isValid()) {
+            const int secs = goalTime.secsTo(curTime);
+            const QString key = QStringLiteral("goal:%1").arg(todayIso);
+            if (secs >= 0 && secs <= 90 && !m_notifiedKeys.contains(key)) {
+                m_notifiedKeys.insert(key);
+                const int left = std::max(0, m_dailyStudyGoalMinutes - focusMinutesToday());
+                triggerAlarmOverlay("daily-goal",
+                                    tr("Daily Study Goal"),
+                                    tr("%n min remaining to hit today's target.", "", left),
+                                    "goal",
+                                    m_alarmSoundEnabled);
+                ++sent;
+            }
+        }
+    }
+
+    bool inQuietHours = false;
+    if (m_quietHoursEnabled) {
+        const QTime qs = QTime::fromString(m_quietHoursStart, "HH:mm");
+        const QTime qe = QTime::fromString(m_quietHoursEnd, "HH:mm");
+        if (qs.isValid() && qe.isValid()) {
+            inQuietHours = (qs <= qe) ? (curTime >= qs && curTime <= qe)
+                                      : (curTime >= qs || curTime <= qe);
+        }
+    }
+
+    // 3. Upcoming Classes
+    if (!inQuietHours) {
+    for (const auto &s : m_slots) {
+        if (s.dayOfWeek != dow)
+            continue;
+        const QTime start = QTime::fromString(s.startTime, "HH:mm");
+        if (!start.isValid())
+            continue;
+        const int mins = static_cast<int>(curTime.secsTo(start) / 60);
+        if (mins >= 0 && mins <= lead) {
+            const QString key = QStringLiteral("slot:%1:%2").arg(s.id, todayIso);
+            if (m_notifiedKeys.contains(key))
+                continue;
+            const Course *c = findCourse(s.courseId);
+            const QString code = c ? c->code : s.kind;
+            const QString room = s.room.isEmpty() && c ? c->room : s.room;
+            if (dispatchNotification(
+                    tr("Class in %n min", "", mins),
+                    room.isEmpty() ? code : QStringLiteral("%1 · %2").arg(code, room))) {
+                m_notifiedKeys.insert(key);
+                if (mins <= 2 && m_alarmSoundEnabled)
+                    m_alarmPlayer.playChime();
+                ++sent;
+            }
+        }
+    }
+
+    // 4. Imminent Deadlines
+    for (const auto &t : m_tasks) {
+        if (t.completed)
+            continue;
+        const QDateTime due = parseDueIso(t.dueIso);
+        if (!due.isValid())
+            continue;
+        const qint64 mins = current.secsTo(due) / 60;
+        if (mins >= 0 && mins <= 120) {
+            const QString key = QStringLiteral("task:%1:%2").arg(t.id, todayIso);
+            if (m_notifiedKeys.contains(key))
+                continue;
+            const Course *c = findCourse(t.courseId);
+            const QString prefix = c ? (c->code + " · ") : QString();
+            if (dispatchNotification(
+                    tr("Deadline soon"),
+                    QStringLiteral("%1%2 (%3)").arg(prefix, t.title, due.time().toString("HH:mm")),
+                    "critical")) {
+                m_notifiedKeys.insert(key);
+                ++sent;
+            }
+        }
+    }
+    }
+    return sent;
+}
+
+bool Backend::sendTestNotification() {
+    const bool ok = dispatchNotification(
+        tr("Sapphire notifications active"),
+        tr("Reminders will fire %n min before class.", "", m_notifyLeadMinutes));
+    if (ok)
+        setStatus(tr("Sent test notification."));
+    return ok;
+}
+
+void Backend::refreshTranslations() {
+    if (!m_statusMessage.isEmpty() || !m_errorMessage.isEmpty())
+        clearFeedback();
+    rebuildDerivedState();
+    emit settingsChanged();
+}
+
+void Backend::loadSampleSemester() {
+    pushUndoSnapshot();
+    m_courses.clear();
+    m_slots.clear();
+    m_tasks.clear();
+    m_documents.clear();
+    m_notes.clear();
+    m_syllabusUnits.clear();
+    m_flashcards.clear();
+    m_studySessions.clear();
+    m_alarms.clear();
+
+    m_semesterName = "Semester V · SICSR";
+    m_moodleUrl = "https://lms.sicsr.ac.in/my/";
+    m_mailUrl = "https://mail.google.com";
+    m_classroomUrl = "https://classroom.google.com";
+    m_driveUrl = "https://drive.google.com";
+    m_docsUrl = "https://docs.google.com";
+    m_dailyStudyGoalMinutes = 120;
+
+    const QDate today = now().date();
+    const int dow = today.dayOfWeek();
+    const int altDow = (dow % 5) + 1;
+    const QString tNow = now().toString(Qt::ISODate);
+
+    Course cs{"cs301", "CS 301", "Data Structures & Algorithms", "Dr. Maya Lin",
+              "mlin@example.edu", "Room 303", "#60A5FA", 4.0, 21, 24, 75, 91.5,
+              "https://lms.sicsr.ac.in/my/"};
+    Course math{"math214", "MATH 214", "Research Methodology", "Mr. Arun Kumar",
+                "akumar@example.edu", "Room 203", "#34D399", 3.0, 14, 19, 75, 84.0,
+                "https://lms.sicsr.ac.in/my/"};
+    Course phys{"bpp302", "BPP 302", "Best Programming Practices", "Mr. Saket Patrikar",
+                "spatrikar@example.edu", "Lab 305", "#F472B6", 4.0, 18, 21, 75, 88.0,
+                "https://lms.sicsr.ac.in/my/"};
+    Course hum{"ls110", "LS 110", "Lean Startup", "Ms. Sayali Bedre",
+               "sbedre@example.edu", "Room 207", "#FBBF24", 2.0, 11, 12, 75, 94.0,
+               "https://lms.sicsr.ac.in/my/"};
+    m_courses = {cs, math, phys, hum};
+
+    const QTime nextHr = QTime(std::min(20, std::max(8, now().time().hour())), 30);
+    m_slots = {
+        {"s1", cs.id, dow, nextHr.toString("HH:mm"), nextHr.addSecs(3600).toString("HH:mm"), "Room 303", "Lecture", "", ""},
+        {"s2", math.id, dow, nextHr.addSecs(4500).toString("HH:mm"), nextHr.addSecs(8100).toString("HH:mm"), "Room 203", "Tutorial", "", ""},
+        {"s3", phys.id, dow, nextHr.addSecs(9000).toString("HH:mm"), nextHr.addSecs(12600).toString("HH:mm"), "Lab 305", "Lab", "", ""},
+        {"s4", cs.id, altDow, "09:30", "10:45", "Room 303", "Lecture", "", ""},
+        {"s5", hum.id, altDow, "11:30", "12:30", "Room 207", "Lecture", "", ""},
+        {"s6", phys.id, (dow + 1) % 5 + 1, "10:30", "12:30", "Lab 305", "Lab", "", ""}
+    };
+
+    m_tasks = {
+        {"t1", cs.id, "Graph Shortest Paths Lab 4", "Assignment",
+         QDateTime(today, QTime(23, 59)).toString("yyyy-MM-dd'T'HH:mm"), false,
+         "https://lms.sicsr.ac.in/my/", "Submit Dijkstra + A* benchmark", ""},
+        {"t2", math.id, "Hypothesis Testing Midterm Quiz", "Quiz",
+         QDateTime(today.addDays(2), QTime(18, 0)).toString("yyyy-MM-dd'T'HH:mm"), false,
+         "https://lms.sicsr.ac.in/my/", "Chapters 5.1–5.4", ""},
+        {"t3", phys.id, "Clean Architecture Refactoring", "Assignment",
+         QDateTime(today.addDays(4), QTime(23, 59)).toString("yyyy-MM-dd'T'HH:mm"), false,
+         "", "Extract interface adapters + unit tests", ""},
+        {"t4", hum.id, "Customer Discovery Canvas", "Project",
+         QDateTime(today.addDays(-1), QTime(17, 0)).toString("yyyy-MM-dd'T'HH:mm"), true,
+         "", "Submitted on Moodle", ""}
+    };
+
+    m_documents = {
+        {"d1", cs.id, "CS 301 Syllabus & Grading Rubric", "https://lms.sicsr.ac.in/my/", "Syllabus", "Syllabus", "", tNow},
+        {"d2", cs.id, "CS 301 Endsem 2025 Question Paper", "https://drive.google.com", "Paper", "Past Papers", "2025 Endsem", tNow},
+        {"d3", math.id, "Research Methodology 2024 Backlog Paper", "https://drive.google.com", "Paper", "Past Papers", "2024 Endsem", tNow},
+        {"d4", phys.id, "SOLID Principles & Testing Slides", "https://docs.google.com", "Slides", "Slides", "", tNow}
+    };
+
+    m_syllabusUnits = {
+        {"u1", cs.id, "Unit 1: Asymptotic Analysis & Trees", "Big-O, AVL, Red-Black, B-Trees", "done", 1},
+        {"u2", cs.id, "Unit 2: Graph Traversal & Shortest Paths", "BFS, DFS, Dijkstra, Bellman-Ford, Floyd-Warshall", "done", 2},
+        {"u3", cs.id, "Unit 3: Dynamic Programming", "Knapsack, LCS, Matrix Chain, DAG DP", "doing", 3},
+        {"u4", cs.id, "Unit 4: Greedy & NP-Completeness", "Huffman, MST, P vs NP, Reductions", "todo", 4},
+        {"u5", math.id, "Unit 1: Research Design & Sampling", "Qualitative vs Quantitative, Stratified Sampling", "done", 1},
+        {"u6", math.id, "Unit 2: Hypothesis Testing & ANOVA", "t-test, Chi-square, p-values", "doing", 2},
+        {"u7", phys.id, "Unit 1: SOLID & Clean Code", "SRP, OCP, Dependency Inversion", "done", 1},
+        {"u8", hum.id, "Unit 1: Build-Measure-Learn Loop", "MVP, Pivot vs Persevere", "done", 1}
+    };
+
+    m_notes = {
+        {"n1", cs.id, "Dijkstra vs Bellman-Ford Cheat Sheet",
+         "• Dijkstra: O((V + E) log V) with binary heap — requires non-negative weights.\n"
+         "• Bellman-Ford: O(VE) — handles negative edges and detects negative cycles.\n\n"
+         "Q: What is the time complexity of Dijkstra with a binary heap?\n"
+         "A: O((V + E) log V), requiring non-negative edge weights.\n\n"
+         "Bellman-Ford complexity :: O(V * E), supports negative weights and detects negative cycles.", tNow, true},
+        {"n2", math.id, "Hypothesis Testing Summary",
+         "1. State H0 (null) and H1 (alternative).\n"
+         "2. Pick significance level alpha = 0.05.\n\n"
+         "Type I Error :: Rejecting a true null hypothesis (false positive, alpha).", tNow, false}
+    };
+
+    m_flashcards.clear();
+    for (const auto &n : m_notes)
+        syncNoteFlashcards(n);
+
+    m_studySessions = {
+        {"ss1", cs.id, today.addDays(-5).toString(Qt::ISODate), 75, tNow},
+        {"ss2", math.id, today.addDays(-4).toString(Qt::ISODate), 125, tNow},
+        {"ss3", phys.id, today.addDays(-3).toString(Qt::ISODate), 90, tNow},
+        {"ss4", cs.id, today.addDays(-2).toString(Qt::ISODate), 130, tNow},
+        {"ss5", hum.id, today.addDays(-1).toString(Qt::ISODate), 60, tNow},
+        {"ss6", cs.id, today.toString(Qt::ISODate), 50, tNow}
+    };
+    m_focusDate = today.toString(Qt::ISODate);
+    m_focusMinutesToday = 50;
+
+    m_alarms = {
+        {"a1", "Morning Flashcard Sprint", "07:30", "weekdays", cs.id, true, true, "", ""},
+        {"a2", "Evening Revision Block", "19:30", "daily", "", true, true, "", ""}
+    };
+
+    m_mailItems = {
+        {"m1", "Examination Cell", "Endsem Practical Schedule & Room Allocation",
+         "CS 301 & BPP 302 practical viva slots published for Dec 2.", "10:15",
+         "https://mail.google.com/mail/u/0/#inbox", "EXAM",
+         "CS 301 & BPP 302 practical viva dates released for Dec 2.",
+         today.addDays(5).toString("yyyy-MM-dd") + "T09:30", true, false, false},
+        {"m2", "Dr. Maya Lin", "CS 301 Graph Lab 4 Submission Reminder",
+         "Upload Dijkstra + A* benchmark archive to Moodle before 23:59 tonight.", "09:40",
+         "https://mail.google.com/mail/u/0/#inbox", "DEADLINE",
+         "Submit Graph Lab 4 Dijkstra + A* benchmark by 23:59 tonight.",
+         today.toString("yyyy-MM-dd") + "T23:59", true, false, false},
+        {"m3", "Placement Cell", "Summer Internship Resume Shortlist Window",
+         "Submit updated PDF resume on portal before Sunday 18:00.", "Yesterday",
+         "https://mail.google.com/mail/u/0/#inbox", "PLACEMENT",
+         "Upload updated internship resume before Sunday 18:00.",
+         today.addDays(2).toString("yyyy-MM-dd") + "T18:00", false, false, false}
+    };
+    m_mailDigest = "2 priority items: Graph Lab 4 due tonight 23:59; practical exam schedule released for Dec 2.";
+    m_mailLastSyncedIso = tNow;
+
+    m_focusCourseId = cs.id;
+    commitMutation();
+    emit focusChanged();
+    setStatus(tr("Loaded sample semester."));
+}
+
+void Backend::clearAllData() {
+    pushUndoSnapshot();
+    m_courses.clear();
+    m_slots.clear();
+    m_tasks.clear();
+    m_documents.clear();
+    m_notes.clear();
+    m_syllabusUnits.clear();
+    m_flashcards.clear();
+    m_studySessions.clear();
+    m_alarms.clear();
+    m_mailItems.clear();
+    m_mailDigest.clear();
+    m_mailLastSyncedIso.clear();
+    m_focusMinutesToday = 0;
+    commitMutation();
+    emit focusChanged();
+    setStatus(tr("Cleared semester data."));
+}

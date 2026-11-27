@@ -1,0 +1,66 @@
+# Sapphire
+
+A minimalist, keyboard-first college cockpit for Omarchy and SICSR. Built with Qt Quick (`Qt 6`) to unify your daily gist, SICSR timetable & exams, 75% attendance tracking, study studio, unified web portal, student profile, and fullscreen Hyprland study alarms in one pure-black workspace synced with your live Omarchy desktop theme.
+
+## Features
+
+- **Gist (`1`)** — Next-class countdown, one-key check-in (`Space`), daily schedule + attendance status pills (`P` / `A` / `Off`), study alarms, upcoming deadlines, AI Gmail gist summary, and focus timer.
+- **Timetable (`2`)** — Weekly Mon–Fri / Mon–Sun schedule with **SICSR MRBS live sync** (`latest`, `semester`, or `week` window automatically including `EXAM` slots), `.ics` import, and Moodle iCal feed sync.
+- **Courses (`3`)** — **Attendance Guard** (`Safe to skip N` / `Attend N more`), expandable **Syllabus Tracker** (`TODO` → `DOING` → `DONE` with bulk paste), **Papers & Docs** indexing (`xdg-desktop-portal` file/folder picker + one-click PDF side-by-side), and per-course sliders.
+- **Study Studio (`4`)** — Markdown notes with live preview (`Ctrl+S`), **PDF Side-by-Side** viewer (`QtQuick.Pdf`), auto-extracted `Q:/A:` and `::` flashcards with spaced-repetition active recall, and 7-day **Focus Analytics**.
+- **Portal (`5`)** — Persistent `QtWebEngine` session for **Moodle**, **Gmail**, **Google Classroom**, **Drive**, **Docs**, and **SICSR Timetable**, with live Gmail DOM extraction and AI API summarization (Gemini or OpenAI-compatible/Ollama endpoints).
+- **Profile (`6`)** — Student & institution identity card, personal/program metadata, academic KPIs grid, enrolled course standing, and `.md` profile summary export.
+- **Alarms & Fullscreen Takeover** — 5 synthesized PCM WAV sound profiles (`Harmonic Chime`, `Digital Pulse`, `Deep Beacon`, `Exam Klaxon`, `Zen Pentatonic`) with adjustable volume/repeat interval, `notify-send` alerts, quiet hours, and Hyprland workspace focus + fullscreen alarm takeover.
+- **Global Command Palette (`Ctrl+K`) & Settings (`P`)** — Jump anywhere across tabs, courses, PDFs, portals, or actions, or customize layout density, monochrome bone accents vs live Omarchy theme, and sync rules.
+
+## Keyboard Shortcuts
+
+| Key | Action |
+| --- | --- |
+| `1` – `6` | Switch between Gist, Timetable, Courses, Study Studio, Portal, and Profile |
+| `Ctrl+K` | Open global command palette |
+| `Space` | Check in to next class, toggle first pending task, or flip flashcard |
+| `N` | Add task, timetable slot, course, or note for the active tab |
+| `F` | Start or pause the focus study timer |
+| `M` / `E` | Open Moodle or Gmail inside Sapphire Portal |
+| `P` | Open Settings (General, Goals, SICSR, Portals, AI Mail Gist, Alarms) |
+| `W` | Toggle weekend columns in Timetable |
+| `J` / `K` | Step selection in Courses, Notes, or Flashcards |
+| `/` | Search course notes |
+| `Ctrl+S` | Save active note and sync `Q:/A:` flashcards |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo |
+| `?` | Toggle keyboard shortcut overlay |
+| `Q` / `Ctrl+Q` | Quit Sapphire |
+
+## CLI & Agent Commands
+
+```sh
+sapphire today --json
+sapphire attendance --json
+sapphire study-stats --json
+sapphire alarms --json
+sapphire sync-sicsr --batch G --json
+sapphire check --json
+sapphire add-task --title "Problem Set 4" --course "CS 301" --due 2026-12-02 --json
+sapphire import-ics calendar.ics --json
+sapphire notify --minutes 15 --json
+sapphire export backup.json --json
+sapphire skill install --json
+```
+
+## Build, Test, and Install
+
+```sh
+./bin/test
+./bin/build
+./bin/install
+```
+
+## Authors
+
+- **yugamakharia** ([@YUG4M](https://github.com/YUG4M))
+- **TwistedVision518** — Pranav Praveen ([@TwistedVision518](https://github.com/TwistedVision518))
+
+## License
+
+MIT — see [LICENSE](LICENSE).
