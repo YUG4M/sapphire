@@ -21,7 +21,7 @@ Popup {
     property bool showApiKey: false
     property bool confirmClear: false
 
-    onOpened: {
+    function loadFromBackend() {
         confirmClear = false;
         semField.text = backend.semesterName;
         moodleField.text = backend.moodleUrl;
@@ -57,6 +57,9 @@ Popup {
         if (backend.sicsrAvailableBatches.length === 0)
             backend.fetchSicsrBatches();
     }
+
+    onOpened: loadFromBackend()
+    onVisibleChanged: if (visible) loadFromBackend()
 
     function filteredBatches() {
         var q = batchSearch.text.trim().toLowerCase();
@@ -531,6 +534,19 @@ Popup {
                                     id: aiModelField
                                     Layout.fillWidth: true
                                     placeholderText: backend.aiProvider === "openai" ? "gpt-4o-mini" : "gemini-2.5-flash"
+                                }
+                                RowLayout {
+                                    spacing: 6
+                                    Repeater {
+                                        model: ["gemini-2.5-flash", "gemini-2.5-pro", "gpt-4o-mini"]
+                                        delegate: BrutalButton {
+                                            required property string modelData
+                                            text: modelData
+                                            implicitHeight: 24
+                                            active: aiModelField.text.trim() === modelData
+                                            onClicked: aiModelField.text = modelData
+                                        }
+                                    }
                                 }
                             }
                             ColumnLayout {

@@ -54,12 +54,13 @@ ApplicationWindow {
     property bool noteDirty: false
 
     readonly property var navItems: [
-        { idx: 0, label: qsTr("Gist"), glyph: "◈" },
-        { idx: 1, label: qsTr("Timetable"), glyph: "▦" },
-        { idx: 2, label: qsTr("Courses"), glyph: "◫" },
-        { idx: 3, label: qsTr("Study"), glyph: "✎" },
-        { idx: 4, label: qsTr("Portal"), glyph: "◎" },
-        { idx: 5, label: qsTr("Profile"), glyph: "◉" }
+        { idx: 0, key: "gist", label: qsTr("Gist") },
+        { idx: 1, key: "timetable", label: qsTr("Timetable") },
+        { idx: 2, key: "courses", label: qsTr("Courses") },
+        { idx: 3, key: "study", label: qsTr("Study") },
+        { idx: 4, key: "portal", label: qsTr("Portal") },
+        { idx: 5, key: "profile", label: qsTr("Profile") },
+        { idx: 6, key: "blu", label: qsTr("Blu AI") }
     ]
 
     readonly property bool textInputFocused: activeFocusItem !== null && (
@@ -68,7 +69,7 @@ ApplicationWindow {
         activeFocusItem.toString().indexOf("TextInput") !== -1 ||
         activeFocusItem.toString().indexOf("TextEdit") !== -1
     )
-    readonly property bool modalOpen: helpVisible || portalsVisible || quitConfirmVisible || actionModal.visible || commandPalette.visible || backend.hasActiveAlarm
+    readonly property bool modalOpen: helpVisible || portalsVisible || quitConfirmVisible || actionModal.visible || commandPalette.visible || bluDrawer.visible || backend.hasActiveAlarm
 
     function ensureSelectedCourse() {
         if (backend.courses.length === 0) {
@@ -134,6 +135,10 @@ ApplicationWindow {
         function onOpenPortalRequested(url, portalKey) {
             win.openPortalService(portalKey || "moodle", url);
         }
+        function onMoodleAttendanceSyncRequested() {
+            win.currentTab = 4;
+            portalPane.syncAttendanceFromMoodle();
+        }
     }
 
     // Application-wide keyboard shortcuts
@@ -143,6 +148,8 @@ ApplicationWindow {
     Shortcut { sequence: "4"; enabled: !win.textInputFocused && !win.modalOpen; context: Qt.ApplicationShortcut; onActivated: win.currentTab = 3 }
     Shortcut { sequence: "5"; enabled: !win.textInputFocused && !win.modalOpen; context: Qt.ApplicationShortcut; onActivated: win.currentTab = 4 }
     Shortcut { sequence: "6"; enabled: !win.textInputFocused && !win.modalOpen; context: Qt.ApplicationShortcut; onActivated: win.currentTab = 5 }
+    Shortcut { sequence: "7"; enabled: !win.textInputFocused && !win.modalOpen; context: Qt.ApplicationShortcut; onActivated: win.currentTab = 6 }
+    Shortcut { sequence: "B"; enabled: !win.textInputFocused && !backend.hasActiveAlarm; context: Qt.ApplicationShortcut; onActivated: bluDrawer.visible ? bluDrawer.close() : bluDrawer.open() }
     Shortcut { sequence: "Ctrl+K"; enabled: !backend.hasActiveAlarm; context: Qt.ApplicationShortcut; onActivated: commandPalette.visible ? commandPalette.close() : commandPalette.open() }
     Shortcut { sequence: "Space"; enabled: !win.textInputFocused && !win.modalOpen; context: Qt.ApplicationShortcut; onActivated: { if (win.currentTab === 3 && studyPane.studioMode === "flashcards") studyPane.cardFlipped = !studyPane.cardFlipped; else backend.primaryAction(); } }
     Shortcut { sequence: "N"; enabled: !win.textInputFocused && !win.modalOpen; context: Qt.ApplicationShortcut; onActivated: win.openQuickAdd() }
@@ -165,6 +172,7 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         onActivated: {
             if (win.quitConfirmVisible) win.quitConfirmVisible = false;
+            else if (bluDrawer.visible) bluDrawer.close();
             else if (commandPalette.visible) commandPalette.close();
             else if (win.helpVisible) win.helpVisible = false;
             else if (win.portalsVisible) win.portalsVisible = false;
@@ -246,6 +254,8 @@ ApplicationWindow {
                             height: 40
                             radius: 8
                             color: active ? win.bgCard : (navHover.hovered ? "#111114" : "transparent")
+                            border.width: active ? 1 : 0
+                            border.color: active ? win.ruleColor : "transparent"
                             Behavior on color { ColorAnimation { duration: 110 } }
 
                             Rectangle {
@@ -265,11 +275,11 @@ ApplicationWindow {
                                 anchors.rightMargin: 12
                                 spacing: 11
 
-                                Text {
-                                    text: modelData.glyph
-                                    color: active ? win.activeAccent : win.inkMuted
-                                    font.family: win.uiFont
-                                    font.pixelSize: 14
+                                NavIcon {
+                                    Layout.preferredWidth: 15
+                                    Layout.preferredHeight: 15
+                                    name: modelData.key
+                                    iconColor: active ? win.activeAccent : (navHover.hovered ? win.inkPrimary : win.inkMuted)
                                 }
                                 Text {
                                     Layout.fillWidth: true
@@ -357,6 +367,9 @@ ApplicationWindow {
                                 border.color: win.ruleStrong
                                 radius: 8
                             }
+                            MenuItem { text: qsTr("Ask Blu AI (B)"); onTriggered: bluDrawer.open() }
+                            MenuItem { text: qsTr("Sync Moodle Attendance"); onTriggered: { win.currentTab = 4; portalPane.syncAttendanceFromMoodle(); } }
+                            MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: win.ruleColor } }
                             MenuItem { text: qsTr("Moodle"); onTriggered: win.openPortalService("moodle") }
                             MenuItem { text: qsTr("Gmail"); onTriggered: win.openPortalService("gmail") }
                             MenuItem { text: qsTr("Google Classroom"); onTriggered: win.openPortalService("classroom") }
@@ -386,7 +399,7 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 spacing: 0
 
-                // Clean Top Header (56px, Epic-style search pill + primary CTA)
+                // Clean Top Header (56px, Epic-style search pill + Blu mascot pill + primary CTA)
                 Rectangle {
                     Layout.fillWidth: true
                     height: 56
@@ -397,7 +410,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         anchors.leftMargin: win.uiPad + 4
                         anchors.rightMargin: win.uiPad + 4
-                        spacing: 12
+                        spacing: 10
 
                         Text {
                             text: win.navItems[win.currentTab] ? win.navItems[win.currentTab].label : "Sapphire"
@@ -409,9 +422,42 @@ ApplicationWindow {
 
                         Item { Layout.fillWidth: true }
 
+                        // Interactive Blu Mascot Pill
+                        Rectangle {
+                            width: bluPillRow.implicitWidth + 24
+                            height: 34
+                            radius: 17
+                            color: bluPillHover.hovered ? win.bgCardHover : win.bgCard
+                            border.width: 1
+                            border.color: backend.bluBusy ? "#38BDF8" : win.ruleColor
+                            Behavior on color { ColorAnimation { duration: 110 } }
+
+                            RowLayout {
+                                id: bluPillRow
+                                anchors.centerIn: parent
+                                spacing: 7
+                                BluOrb { orbSize: 20; mood: backend.bluStatusMood }
+                                Text {
+                                    text: backend.bluBusy ? qsTr("Blu thinking...") : qsTr("Ask Blu")
+                                    color: win.inkPrimary
+                                    font.family: win.uiFont
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
+                                Text {
+                                    text: "B"
+                                    color: win.inkMuted
+                                    font.family: win.monoFont
+                                    font.pixelSize: 10
+                                }
+                            }
+                            HoverHandler { id: bluPillHover }
+                            TapHandler { onTapped: bluDrawer.open() }
+                        }
+
                         // Epic-style Search / Jump Pill
                         Rectangle {
-                            width: 240
+                            width: 224
                             height: 34
                             radius: 17
                             color: searchHover.hovered ? win.bgCardHover : win.bgCard
@@ -421,10 +467,15 @@ ApplicationWindow {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 14
-                                anchors.rightMargin: 14
+                                anchors.leftMargin: 13
+                                anchors.rightMargin: 13
                                 spacing: 8
-                                Text { text: "⌕"; color: win.inkMuted; font.pixelSize: 14 }
+                                NavIcon {
+                                    Layout.preferredWidth: 13
+                                    Layout.preferredHeight: 13
+                                    name: "search"
+                                    iconColor: win.inkMuted
+                                }
                                 Text {
                                     Layout.fillWidth: true
                                     text: qsTr("Search or jump")
@@ -483,6 +534,11 @@ ApplicationWindow {
                                 win.currentTab = 3;
                                 studyPane.studioMode = "analytics";
                             }
+                            onOpenBlu: bluDrawer.open()
+                            onSyncMoodleAttendance: {
+                                win.currentTab = 4;
+                                portalPane.syncAttendanceFromMoodle();
+                            }
                         }
 
                         TimetablePane {
@@ -526,11 +582,23 @@ ApplicationWindow {
                                 win.currentTab = 2;
                             }
                         }
+
+                        BluPane {
+                            onSyncMoodleAttendance: {
+                                win.currentTab = 4;
+                                portalPane.syncAttendanceFromMoodle();
+                            }
+                            onOpenCourseDetails: function(courseId) {
+                                win.selectedCourseId = courseId;
+                                win.currentTab = 2;
+                            }
+                            onOpenSettings: win.portalsVisible = true
+                        }
                     }
 
                     // Floating Feedback Toast (only visible when there is a status/error/AI activity!)
                     Rectangle {
-                        visible: backend.errorMessage.length > 0 || backend.statusMessage.length > 0 || backend.aiBusy
+                        visible: backend.errorMessage.length > 0 || backend.statusMessage.length > 0 || backend.aiBusy || backend.bluBusy
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         anchors.margins: 18
@@ -552,7 +620,7 @@ ApplicationWindow {
                                 height: 8
                                 radius: 4
                                 color: backend.errorMessage.length > 0 ? win.inkDanger
-                                     : (backend.aiBusy ? win.inkSafe : win.activeAccent)
+                                     : (backend.bluBusy ? "#38BDF8" : (backend.aiBusy ? win.inkSafe : win.activeAccent))
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -561,10 +629,11 @@ ApplicationWindow {
                                 font.pixelSize: 12
                                 color: backend.errorMessage.length > 0 ? win.inkDanger : win.inkPrimary
                                 text: backend.errorMessage.length > 0 ? backend.errorMessage
-                                    : (backend.aiBusy ? qsTr("Summarizing emails with AI...") : backend.statusMessage)
+                                    : (backend.bluBusy ? qsTr("Blu is analyzing your courses...")
+                                    : (backend.aiBusy ? qsTr("Summarizing emails with AI...") : backend.statusMessage))
                             }
                             Text {
-                                visible: !backend.aiBusy
+                                visible: !backend.aiBusy && !backend.bluBusy
                                 text: "×"
                                 color: win.inkSecondary
                                 font.pixelSize: 15
@@ -573,6 +642,15 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+        }
+
+        BluDrawer {
+            id: bluDrawer
+            onOpenFullBluTab: win.currentTab = 6
+            onSyncMoodleAttendance: {
+                win.currentTab = 4;
+                portalPane.syncAttendanceFromMoodle();
             }
         }
 
@@ -613,6 +691,11 @@ ApplicationWindow {
             }
             onOpenSettings: win.portalsVisible = true
             onOpenQuickAdd: function(mode) { actionModal.openFor(mode, win.selectedCourseId); }
+            onOpenBluDrawer: bluDrawer.open()
+            onSyncAttendance: {
+                win.currentTab = 4;
+                portalPane.syncAttendanceFromMoodle();
+            }
         }
 
         AlarmModal {

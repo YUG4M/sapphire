@@ -10,6 +10,8 @@ Item {
     signal openPortalUrl(string url, string serviceKey)
     signal openSettings()
     signal openAnalytics()
+    signal openBlu()
+    signal syncMoodleAttendance()
 
     property string leftTab: "classes"   // "classes" | "alarms"
     property string rightTab: "mail"     // "mail" | "dates"
@@ -120,8 +122,9 @@ Item {
                     Layout.topMargin: 4
                     spacing: 10
                     AccentButton { text: qsTr("Sync SICSR"); onClicked: root.openSettings() }
+                    BrutalButton { text: qsTr("Sync Attendance"); onClicked: root.syncMoodleAttendance() }
                     BrutalButton { text: qsTr("Open Gmail"); onClicked: root.openPortalUrl("", "gmail") }
-                    BrutalButton { text: qsTr("Add Course"); onClicked: root.openAddCourse() }
+                    BrutalButton { text: qsTr("Ask Blu"); onClicked: root.openBlu() }
                 }
             }
         }

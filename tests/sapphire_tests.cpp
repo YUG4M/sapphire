@@ -317,6 +317,41 @@ private slots:
         QCOMPARE(reloaded.studentProfile().value("collegeName").toString(), QString("SICSR Pune"));
     }
 
+    void bluCourseworkOptimizerAndMoodleAttendanceSourceOfTruth()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.path());
+        const QString csId = backend.addCourse("CS 301", "Algorithms", "Dr. Rao", "", "304", "#38BDF8", 4.0, 75);
+        backend.setAttendance(csId, 2, 10); // local stale check-in
+
+        // Moodle attendance must overwrite local numbers as source of truth and auto-create unmatched courses
+        const QString json = QString::fromUtf8(
+            "{\"needsLogin\":false,\"rows\":["
+            "{\"courseName\":\"CS 301 Algorithms\",\"attended\":18,\"total\":22,\"percent\":81.82},"
+            "{\"courseName\":\"SE 402 Software Testing\",\"attended\":12,\"total\":20,\"percent\":60.0}"
+            "]}");
+        const int synced = backend.importMoodleAttendanceJson(json);
+        QCOMPARE(synced, 2);
+        QCOMPARE(backend.courses().size(), 2);
+
+        const QVariantMap csMap = backend.courses().at(0).toMap();
+        QCOMPARE(csMap.value("attended").toInt(), 18);
+        QCOMPARE(csMap.value("totalClasses").toInt(), 22);
+        QVERIFY(csMap.value("lmsAttendancePercent").toDouble() > 81.0);
+
+        // Model sanitization should prevent spaces like "4 Hydrogen" from breaking Gemini calls
+        backend.setAiModel("4 Hydrogen");
+        QCOMPARE(backend.aiModel(), QString("gemini-2.5-flash"));
+
+        // Offline Blu coursework brief & conflict-free optimizer
+        backend.summarizeCourseworkWithBlu();
+        QVERIFY(backend.bluSummary().contains("SE 402"));
+        backend.optimizeScheduleWithBlu();
+        QVERIFY(!backend.bluSchedulePlan().isEmpty());
+        QVERIFY(backend.applyBluScheduleBlock(0));
+        QVERIFY(!backend.alarms().isEmpty());
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

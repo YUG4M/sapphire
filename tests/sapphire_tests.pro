@@ -1,4 +1,4 @@
-QT += core gui qml quick quickcontrols2 testlib dbus network webenginequick pdfquick
+QT += core gui qml quick quickcontrols2 testlib dbus network webenginequick pdf pdfquick
 CONFIG += c++17 testcase
 TARGET = sapphire_tests
 TEMPLATE = app

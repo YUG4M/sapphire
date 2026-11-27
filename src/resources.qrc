@@ -7,6 +7,10 @@
         <file alias="BrutalField.qml">BrutalField.qml</file>
         <file alias="BrutalSlider.qml">BrutalSlider.qml</file>
         <file alias="BrutalSwitch.qml">BrutalSwitch.qml</file>
+        <file alias="NavIcon.qml">NavIcon.qml</file>
+        <file alias="BluOrb.qml">BluOrb.qml</file>
+        <file alias="BluDrawer.qml">BluDrawer.qml</file>
+        <file alias="BluPane.qml">BluPane.qml</file>
         <file alias="TodayPane.qml">TodayPane.qml</file>
         <file alias="TimetablePane.qml">TimetablePane.qml</file>
         <file alias="CoursesPane.qml">CoursesPane.qml</file>

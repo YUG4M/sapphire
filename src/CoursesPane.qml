@@ -294,6 +294,7 @@ Item {
 
                         AccentButton { text: qsTr("+ Present"); onClicked: if (detailRoot.c) backend.markAttendance(detailRoot.c.id, true) }
                         BrutalButton { text: qsTr("+ Absent"); onClicked: if (detailRoot.c) backend.markAttendance(detailRoot.c.id, false) }
+                        BrutalButton { text: qsTr("LMS Sync"); flat: true; onClicked: backend.requestMoodleAttendanceSync() }
                     }
                 }
 

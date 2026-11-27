@@ -8,16 +8,18 @@ A minimalist, keyboard-first college cockpit for Omarchy and SICSR. Built with Q
 - **Timetable (`2`)** — Weekly Mon–Fri / Mon–Sun schedule with **SICSR MRBS live sync** (`latest`, `semester`, or `week` window automatically including `EXAM` slots), `.ics` import, and Moodle iCal feed sync.
 - **Courses (`3`)** — **Attendance Guard** (`Safe to skip N` / `Attend N more`), expandable **Syllabus Tracker** (`TODO` → `DOING` → `DONE` with bulk paste), **Papers & Docs** indexing (`xdg-desktop-portal` file/folder picker + one-click PDF side-by-side), and per-course sliders.
 - **Study Studio (`4`)** — Markdown notes with live preview (`Ctrl+S`), **PDF Side-by-Side** viewer (`QtQuick.Pdf`), auto-extracted `Q:/A:` and `::` flashcards with spaced-repetition active recall, and 7-day **Focus Analytics**.
-- **Portal (`5`)** — Persistent `QtWebEngine` session for **Moodle**, **Gmail**, **Google Classroom**, **Drive**, **Docs**, and **SICSR Timetable**, with live Gmail DOM extraction and AI API summarization (Gemini or OpenAI-compatible/Ollama endpoints).
+- **Portal (`5`)** — Persistent `QtWebEngine` session for **Moodle**, **Gmail**, **Google Classroom**, **Drive**, **Docs**, and **SICSR Timetable**, with live Gmail DOM extraction, Moodle official attendance scraping (`view.php?mode=2&sesscourses=all&id=10139&view=5`), and AI API summarization.
 - **Profile (`6`)** — Student & institution identity card, personal/program metadata, academic KPIs grid, enrolled course standing, and `.md` profile summary export.
-- **Alarms & Fullscreen Takeover** — 5 synthesized PCM WAV sound profiles (`Harmonic Chime`, `Digital Pulse`, `Deep Beacon`, `Exam Klaxon`, `Zen Pentatonic`) with adjustable volume/repeat interval, `notify-send` alerts, quiet hours, and Hyprland workspace focus + fullscreen alarm takeover.
+- **Blu AI (`7` / `B`)** — Sapphire's crystalline baby-blue mascot, interactive course teacher, and schedule optimizer: digests your Moodle attendance (source of truth), SICSR timetable, syllabus units, Markdown notes, local PDFs (`QPdfDocument`), flashcards, deadlines, and Gmail notices into study briefs and 1-click conflict-free timetable + alarm blocks.
+- **Alarms & Kinetic Takeover** — 5 synthesized PCM WAV sound profiles (`Harmonic Chime`, `Digital Pulse`, `Deep Beacon`, `Exam Klaxon`, `Zen Pentatonic`), multi-backend playback (`pw-play`/`paplay`/`aplay`), rapid peripheral-vision perimeter scanners & sonar pulse takeover, and Hyprland workspace focus.
 - **Global Command Palette (`Ctrl+K`) & Settings (`P`)** — Jump anywhere across tabs, courses, PDFs, portals, or actions, or customize layout density, monochrome bone accents vs live Omarchy theme, and sync rules.
 
 ## Keyboard Shortcuts
 
 | Key | Action |
 | --- | --- |
-| `1` – `6` | Switch between Gist, Timetable, Courses, Study Studio, Portal, and Profile |
+| `1` – `7` | Switch between Gist, Timetable, Courses, Study Studio, Portal, Profile, and Blu AI |
+| `B` | Toggle Blu AI quick drawer |
 | `Ctrl+K` | Open global command palette |
 | `Space` | Check in to next class, toggle first pending task, or flip flashcard |
 | `N` | Add task, timetable slot, course, or note for the active tab |

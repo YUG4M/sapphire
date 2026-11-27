@@ -1,0 +1,303 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// Quick-access slide-over Blu mascot AI tutor drawer (shortcut: B or top bar Blu orb)
+Popup {
+    id: drawer
+    parent: Overlay.overlay
+    modal: true
+    focus: true
+    x: parent ? parent.width - width - 16 : 0
+    y: 16
+    width: Math.min(440, parent ? parent.width - 32 : 440)
+    height: parent ? parent.height - 32 : 760
+    padding: 0
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 130 } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 100 } }
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+    signal openFullBluTab()
+    signal syncMoodleAttendance()
+
+    onOpened: {
+        chatField.forceActiveFocus();
+        chatList.positionViewAtEnd();
+    }
+
+    Connections {
+        target: backend
+        function onBluChanged() {
+            chatList.positionViewAtEnd();
+        }
+    }
+
+    background: Rectangle {
+        color: "#070709"
+        border.color: win.ruleStrong
+        border.width: 1
+        radius: 12
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Header
+        Rectangle {
+            Layout.fillWidth: true
+            height: 62
+            color: win.bgVoid
+            radius: 12
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 12; color: win.bgVoid }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.ruleColor }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 16
+                anchors.rightMargin: 14
+                spacing: 10
+
+                BluOrb {
+                    orbSize: 32
+                    mood: backend.bluStatusMood
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text {
+                        text: qsTr("Blu · Course Mentor")
+                        color: win.inkPrimary
+                        font.family: win.uiFont
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        text: backend.bluBusy ? qsTr("Thinking through your courses...") : qsTr("Attendance, syllabus, notes & schedule")
+                        color: backend.bluBusy ? "#7DD3FC" : win.inkMuted
+                        font.family: win.uiFont
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                }
+
+                BrutalButton {
+                    text: qsTr("Studio ↗")
+                    flat: true
+                    implicitHeight: 28
+                    onClicked: {
+                        drawer.close();
+                        drawer.openFullBluTab();
+                    }
+                }
+
+                BrutalButton {
+                    text: "×"
+                    flat: true
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    leftPadding: 0
+                    rightPadding: 0
+                    onClicked: drawer.close()
+                }
+            }
+        }
+
+        // Quick Action Strip
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: quickFlow.implicitHeight + 16
+            color: win.bgBase
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.ruleColor }
+
+            Flow {
+                id: quickFlow
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 6
+
+                BrutalButton {
+                    text: qsTr("Sync Attendance")
+                    implicitHeight: 28
+                    onClicked: {
+                        drawer.close();
+                        drawer.syncMoodleAttendance();
+                    }
+                }
+                BrutalButton {
+                    text: qsTr("Summarize Courses")
+                    enabled: !backend.bluBusy
+                    implicitHeight: 28
+                    onClicked: backend.summarizeCourseworkWithBlu("")
+                }
+                BrutalButton {
+                    text: qsTr("Optimize Schedule")
+                    enabled: !backend.bluBusy
+                    implicitHeight: 28
+                    onClicked: backend.optimizeScheduleWithBlu()
+                }
+                BrutalButton {
+                    text: qsTr("Clear")
+                    flat: true
+                    implicitHeight: 28
+                    visible: backend.bluMessages.length > 0
+                    onClicked: backend.clearBluChat()
+                }
+            }
+        }
+
+        // Chat Feed
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: parent.width - 48
+                visible: backend.bluMessages.length === 0
+                spacing: 12
+
+                BluOrb {
+                    Layout.alignment: Qt.AlignHCenter
+                    orbSize: 52
+                    mood: backend.bluStatusMood
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("Hey, I'm Blu")
+                    color: win.inkPrimary
+                    font.family: win.uiFont
+                    font.pixelSize: 17
+                    font.weight: Font.Bold
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    color: win.inkSecondary
+                    font.family: win.uiFont
+                    font.pixelSize: 12
+                    lineHeight: 1.45
+                    text: qsTr("I read your Moodle attendance, SICSR timetable, syllabus units, Markdown notes, PDFs, and Gmail notices. Ask me to explain topics, quiz you, or optimize your study day.")
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            qsTr("Which classes can I safely skip vs must attend?"),
+                            qsTr("Summarize my pending coursework and exam priorities."),
+                            qsTr("Build a realistic study plan for today's free slots.")
+                        ]
+                        delegate: BrutalButton {
+                            required property string modelData
+                            Layout.fillWidth: true
+                            text: modelData
+                            enabled: !backend.bluBusy
+                            onClicked: backend.askBlu(modelData, "")
+                        }
+                    }
+                }
+            }
+
+            ListView {
+                id: chatList
+                anchors.fill: parent
+                anchors.margins: 14
+                visible: backend.bluMessages.length > 0
+                spacing: 10
+                clip: true
+                model: backend.bluMessages
+
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool isUser: modelData.role === "user"
+                    width: ListView.view.width
+                    implicitHeight: msgCol.implicitHeight + 20
+                    radius: 10
+                    color: isUser ? win.bgCardHover : win.bgCard
+                    border.width: 1
+                    border.color: isUser ? win.ruleStrong : (modelData.isError ? win.inkDanger : "#1F3447")
+
+                    ColumnLayout {
+                        id: msgCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: isUser ? qsTr("You") : qsTr("Blu")
+                                color: isUser ? win.inkSecondary : "#7DD3FC"
+                                font.family: win.uiFont
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                text: modelData.time || ""
+                                color: win.inkMuted
+                                font.family: win.monoFont
+                                font.pixelSize: 10
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.text || ""
+                            textFormat: isUser ? Text.PlainText : Text.MarkdownText
+                            wrapMode: Text.WordWrap
+                            color: modelData.isError ? win.inkDanger : win.inkPrimary
+                            font.family: win.uiFont
+                            font.pixelSize: 13
+                            lineHeight: 1.4
+                        }
+                    }
+                }
+            }
+        }
+
+        // Composer
+        Rectangle {
+            Layout.fillWidth: true
+            height: 62
+            color: win.bgVoid
+            radius: 12
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 12; color: win.bgVoid }
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.ruleColor }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 8
+
+                BrutalField {
+                    id: chatField
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Ask Blu about any course, PDF, exam, or skip margin...")
+                    onAccepted: {
+                        if (text.trim().length > 0 && !backend.bluBusy) {
+                            backend.askBlu(text.trim(), "");
+                            text = "";
+                        }
+                    }
+                }
+
+                AccentButton {
+                    text: backend.bluBusy ? qsTr("...") : qsTr("Ask")
+                    enabled: chatField.text.trim().length > 0 && !backend.bluBusy
+                    onClicked: {
+                        backend.askBlu(chatField.text.trim(), "");
+                        chatField.text = "";
+                    }
+                }
+            }
+        }
+    }
+}

@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPdfDocument>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -149,7 +150,8 @@ Backend::Backend(const QString &dataDir, FilePicker *picker, const QString &noti
 
     m_alarmChimeTimer.setInterval(2400);
     connect(&m_alarmChimeTimer, &QTimer::timeout, this, [this] {
-        if (!hasActiveAlarm() || !m_alarmSoundEnabled) {
+        const bool isTest = m_activeAlarm.value("id").toString() == "test-alarm";
+        if (!hasActiveAlarm() || (!m_alarmSoundEnabled && !isTest)) {
             m_alarmChimeTimer.stop();
             return;
         }
@@ -395,8 +397,15 @@ void Backend::setAiEndpoint(const QString &endpoint) {
     emit settingsChanged();
 }
 
+void Backend::sanitizeAiModel() {
+    if (m_aiModel.contains(' ') || m_aiModel.contains('\t'))
+        m_aiModel.clear();
+}
+
 void Backend::setAiModel(const QString &model) {
-    const QString m = model.trimmed();
+    QString m = model.trimmed();
+    if (m.contains(' '))
+        m = (m_aiProvider == "openai") ? QStringLiteral("gpt-4o-mini") : QStringLiteral("gemini-2.5-flash");
     if (m_aiModel == m)
         return;
     m_aiModel = m;
@@ -643,6 +652,9 @@ QJsonObject Backend::exportSnapshot() const {
     settings["studentProfile"] = QJsonObject::fromVariantMap(m_studentProfile);
     settings["mailDigest"] = m_mailDigest;
     settings["mailLastSyncedIso"] = m_mailLastSyncedIso;
+    settings["bluSummary"] = m_bluSummary;
+    settings["bluLastOptimizedIso"] = m_bluLastOptimizedIso;
+    settings["lmsAttendanceLastSyncedIso"] = m_lmsAttendanceLastSyncedIso;
     settings["focusDate"] = m_focusDate;
     settings["focusMinutesToday"] = m_focusMinutesToday;
     settings["focusCourseId"] = m_focusCourseId;
@@ -663,6 +675,8 @@ QJsonObject Backend::exportSnapshot() const {
         o["minAttendance"] = c.minAttendance;
         o["gradePercent"] = c.gradePercent;
         o["moodleCourseUrl"] = c.moodleCourseUrl;
+        o["lmsAttendancePercent"] = c.lmsAttendancePercent;
+        o["lmsSyncIso"] = c.lmsSyncIso;
         coursesArr.append(o);
     }
 
@@ -805,6 +819,8 @@ QJsonObject Backend::exportSnapshot() const {
     root["studySessions"] = sessionsArr;
     root["alarms"] = alarmsArr;
     root["mailItems"] = mailArr;
+    root["bluMessages"] = QJsonArray::fromVariantList(m_bluMessages);
+    root["bluSchedulePlan"] = QJsonArray::fromVariantList(m_bluSchedulePlan);
     return root;
 }
 
@@ -848,6 +864,7 @@ void Backend::restoreSnapshot(const QJsonObject &root) {
         m_aiApiKey = settings.value("aiApiKey").toString();
         m_aiEndpoint = settings.value("aiEndpoint").toString();
         m_aiModel = settings.value("aiModel").toString();
+        sanitizeAiModel();
         m_aiSummaryStyle = settings.value("aiSummaryStyle").toString("action");
         m_uiDensity = settings.value("uiDensity").toString("balanced");
         m_use24HourClock = settings.value("use24HourClock").toBool(true);
@@ -872,6 +889,9 @@ void Backend::restoreSnapshot(const QJsonObject &root) {
         m_studentProfile = settings.value("studentProfile").toObject().toVariantMap();
         m_mailDigest = settings.value("mailDigest").toString();
         m_mailLastSyncedIso = settings.value("mailLastSyncedIso").toString();
+        m_bluSummary = settings.value("bluSummary").toString();
+        m_bluLastOptimizedIso = settings.value("bluLastOptimizedIso").toString();
+        m_lmsAttendanceLastSyncedIso = settings.value("lmsAttendanceLastSyncedIso").toString();
         m_focusDate = settings.value("focusDate").toString();
         m_focusMinutesToday = std::max(0, settings.value("focusMinutesToday").toInt(0));
         m_focusCourseId = settings.value("focusCourseId").toString();
@@ -894,6 +914,8 @@ void Backend::restoreSnapshot(const QJsonObject &root) {
         c.minAttendance = std::clamp(o.value("minAttendance").toInt(75), 1, 100);
         c.gradePercent = o.value("gradePercent").toDouble(-1.0);
         c.moodleCourseUrl = o.value("moodleCourseUrl").toString();
+        c.lmsAttendancePercent = o.value("lmsAttendancePercent").toDouble(-1.0);
+        c.lmsSyncIso = o.value("lmsSyncIso").toString();
         if (!c.id.isEmpty())
             m_courses.append(c);
     }
@@ -1043,6 +1065,10 @@ void Backend::restoreSnapshot(const QJsonObject &root) {
         if (!m.id.isEmpty())
             m_mailItems.append(m);
     }
+
+    m_bluMessages = root.value("bluMessages").toArray().toVariantList();
+    m_bluSchedulePlan = root.value("bluSchedulePlan").toArray().toVariantList();
+    emit bluChanged();
 }
 
 void Backend::pushUndoSnapshot() {
@@ -1231,6 +1257,8 @@ void Backend::rebuildDerivedState() {
         map["minAttendance"] = c.minAttendance;
         map["gradePercent"] = c.gradePercent;
         map["moodleCourseUrl"] = c.moodleCourseUrl;
+        map["lmsAttendancePercent"] = c.lmsAttendancePercent;
+        map["lmsSyncIso"] = c.lmsSyncIso;
         map["attendancePercent"] = pct;
         map["safeToSkip"] = skip;
         map["mustAttend"] = need;
@@ -2446,6 +2474,7 @@ bool Backend::deleteAlarm(const QString &alarmId) {
 
 void Backend::stopAlarmLoop() {
     m_alarmChimeTimer.stop();
+    m_alarmPlayer.stop();
 }
 
 void Backend::triggerAlarmOverlay(const QString &id, const QString &title, const QString &subtitle,
@@ -2460,7 +2489,7 @@ void Backend::triggerAlarmOverlay(const QString &id, const QString &title, const
     emit alarmChanged();
     emit alarmTakeoverRequested(true);
 
-    if (playSound && m_alarmSoundEnabled) {
+    if (playSound && (m_alarmSoundEnabled || id == "test-alarm")) {
         m_alarmPlayer.setSoundProfile(m_alarmSoundProfile);
         m_alarmPlayer.setVolume(m_alarmVolumePercent / 100.0);
         m_alarmPlayer.ensureChimeFile(false);
@@ -2874,6 +2903,157 @@ int Backend::importMoodleScrapedJson(const QString &jsonStr) {
     return imported;
 }
 
+int Backend::importMoodleAttendanceJson(const QString &jsonStr) {
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonStr.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return 0;
+
+    const QJsonObject root = doc.object();
+    if (root.value("needsLogin").toBool(false)) {
+        setStatus(tr("Please sign in to Moodle in Portal, then click Sync Attendance again."));
+        return 0;
+    }
+
+    const QJsonArray rows = root.value("rows").toArray();
+    if (rows.isEmpty()) {
+        setStatus(tr("No Moodle attendance rows found on this page."));
+        return 0;
+    }
+
+    auto normalizeText = [](const QString &s) {
+        QString out = s.toLower();
+        out.replace(QRegularExpression("[^a-z0-9]+"), " ");
+        return out.trimmed();
+    };
+
+    pushUndoSnapshot();
+    const QString stamp = now().toString(Qt::ISODate);
+    int synced = 0;
+
+    for (const auto &v : rows) {
+        const QJsonObject o = v.toObject();
+        const QString rawName = o.value("courseName").toString().trimmed();
+        const QString courseUrl = o.value("courseUrl").toString().trimmed();
+        double rawAttended = o.value("attended").toDouble(-1.0);
+        double rawTotal = o.value("total").toDouble(-1.0);
+        double rawPct = o.value("percent").toDouble(-1.0);
+        if (rawName.isEmpty())
+            continue;
+
+        int attended = 0;
+        int total = 0;
+        if (rawTotal > 0.0 && rawAttended >= 0.0) {
+            total = static_cast<int>(std::round(rawTotal));
+            attended = std::clamp(static_cast<int>(std::round(rawAttended)), 0, total);
+        } else if (rawPct >= 0.0) {
+            total = 100;
+            attended = std::clamp(static_cast<int>(std::round(rawPct)), 0, 100);
+        } else {
+            continue;
+        }
+        const double officialPct = (rawPct >= 0.0) ? rawPct : (total > 0 ? (100.0 * attended / total) : 100.0);
+
+        QString dummyTitle, parsedCode, dummyInstr;
+        SicsrClient::parseBriefDescription(rawName, &dummyTitle, &parsedCode, &dummyInstr);
+        const QString normRow = normalizeText(rawName);
+        const QStringList rowWords = normRow.split(' ', Qt::SkipEmptyParts);
+
+        int matchIdx = -1;
+        int bestScore = 0;
+        for (int i = 0; i < m_courses.size(); ++i) {
+            const auto &c = m_courses[i];
+            if (!courseUrl.isEmpty() && !c.moodleCourseUrl.isEmpty() && c.moodleCourseUrl == courseUrl) {
+                matchIdx = i;
+                break;
+            }
+            const QString normCourse = normalizeText(c.name);
+            const QString normCode = normalizeText(c.code);
+            if (!normCode.isEmpty() && normRow.contains(normCode)) {
+                matchIdx = i;
+                break;
+            }
+            if (!normCourse.isEmpty() && (normRow == normCourse || normRow.contains(normCourse) || normCourse.contains(normRow))) {
+                matchIdx = i;
+                break;
+            }
+            int hits = 0;
+            for (const QString &w : rowWords) {
+                if (w.size() >= 3 && normCourse.contains(w))
+                    ++hits;
+            }
+            if (hits >= 2 && hits > bestScore) {
+                bestScore = hits;
+                matchIdx = i;
+            }
+        }
+
+        if (matchIdx >= 0) {
+            auto &c = m_courses[matchIdx];
+            c.attended = attended;
+            c.totalClasses = total;
+            c.lmsAttendancePercent = officialPct;
+            c.lmsSyncIso = stamp;
+            if (c.moodleCourseUrl.isEmpty() && !courseUrl.isEmpty())
+                c.moodleCourseUrl = courseUrl;
+        } else {
+            Course c;
+            c.id = makeId();
+            c.code = parsedCode;
+            c.name = rawName;
+            c.color = pickCoursePaletteColor(m_courses.size());
+            c.credits = 3.0;
+            c.minAttendance = m_defaultMinAttendance;
+            c.attended = attended;
+            c.totalClasses = total;
+            c.lmsAttendancePercent = officialPct;
+            c.lmsSyncIso = stamp;
+            c.moodleCourseUrl = courseUrl;
+            m_courses.append(c);
+        }
+        ++synced;
+    }
+
+    if (synced > 0) {
+        m_lmsAttendanceLastSyncedIso = stamp;
+        commitMutation();
+        emit bluChanged();
+        setStatus(tr("Synced official Moodle attendance for %n courses (source of truth).", "", synced));
+    } else {
+        m_undoStack.removeLast();
+        emit historyChanged();
+        setStatus(tr("Could not parse attendance counts from Moodle page."));
+    }
+    return synced;
+}
+
+void Backend::requestMoodleAttendanceSync() {
+    emit moodleAttendanceSyncRequested();
+}
+
+QString Backend::extractPdfSnippet(const QString &path, int maxChars) const {
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return {};
+    QPdfDocument pdf;
+    if (pdf.load(path) != QPdfDocument::Error::None)
+        return {};
+    QString collected;
+    const int pageLimit = std::min(6, pdf.pageCount());
+    for (int i = 0; i < pageLimit && collected.size() < maxChars; ++i) {
+        QString txt = pdf.getAllText(i).text();
+        txt.replace(QRegularExpression("\\s+"), " ");
+        txt = txt.trimmed();
+        if (!txt.isEmpty()) {
+            if (!collected.isEmpty())
+                collected += " ";
+            collected += txt;
+        }
+    }
+    if (collected.size() > maxChars)
+        collected = collected.left(maxChars).trimmed() + "...";
+    return collected;
+}
+
 QString Backend::effectiveAiApiKey() const {
     if (!m_aiApiKey.isEmpty())
         return m_aiApiKey;
@@ -3003,6 +3183,130 @@ int Backend::importGmailScrapedJson(const QString &jsonStr) {
     return count;
 }
 
+QString Backend::extractAiErrorDetail(const QString &networkErr, const QByteArray &rawBody) {
+    const QJsonDocument errDoc = QJsonDocument::fromJson(rawBody);
+    if (errDoc.isObject()) {
+        const QJsonObject root = errDoc.object();
+        const QJsonObject errObj = root.value("error").toObject();
+        const QString msg = errObj.value("message").toString().trimmed();
+        const QString status = errObj.value("status").toString().trimmed();
+        if (!msg.isEmpty())
+            return status.isEmpty() ? msg : QStringLiteral("%1 (%2)").arg(msg, status);
+    }
+    const QString snippet = QString::fromUtf8(rawBody).trimmed().left(180);
+    return snippet.isEmpty() ? networkErr : QStringLiteral("%1: %2").arg(networkErr, snippet);
+}
+
+void Backend::postAiPrompt(const QString &systemPrompt,
+                           const QString &userPrompt,
+                           bool jsonMode,
+                           double temperature,
+                           int timeoutMs,
+                           std::function<void(const QString &text, const QString &error)> callback) {
+    sanitizeAiModel();
+    const QString apiKey = effectiveAiApiKey();
+    const bool customLocal = !m_aiEndpoint.isEmpty();
+    if (apiKey.isEmpty() && !customLocal) {
+        callback({}, tr("Add a Gemini or OpenAI-compatible API key in Settings -> AI Mail Gist."));
+        return;
+    }
+
+    QNetworkRequest req;
+    QByteArray bodyBytes;
+
+    if (m_aiProvider == "openai") {
+        const QString ep = m_aiEndpoint.isEmpty() ? QStringLiteral("https://api.openai.com/v1/chat/completions") : m_aiEndpoint;
+        req = QNetworkRequest(QUrl(ep));
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        if (!apiKey.isEmpty())
+            req.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
+
+        QJsonObject sysMsg{{"role", "system"}, {"content", systemPrompt}};
+        QJsonObject usrMsg{{"role", "user"}, {"content", userPrompt}};
+        QJsonObject body;
+        body["model"] = m_aiModel.isEmpty() ? QStringLiteral("gpt-4o-mini") : m_aiModel;
+        body["temperature"] = temperature;
+        body["messages"] = QJsonArray{sysMsg, usrMsg};
+        if (jsonMode)
+            body["response_format"] = QJsonObject{{"type", "json_object"}};
+        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    } else {
+        const QString model = m_aiModel.isEmpty() ? QStringLiteral("gemini-2.5-flash") : m_aiModel;
+        const QString base = m_aiEndpoint.isEmpty()
+                                 ? QStringLiteral("https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent").arg(model)
+                                 : m_aiEndpoint;
+        QUrl url(base);
+        if (!apiKey.isEmpty())
+            url.setQuery("key=" + QUrl::toPercentEncoding(apiKey));
+        req = QNetworkRequest(url);
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+
+        QJsonObject sysPart{{"text", systemPrompt}};
+        QJsonObject sysInst{{"parts", QJsonArray{sysPart}}};
+        QJsonObject part{{"text", userPrompt}};
+        QJsonObject content{{"parts", QJsonArray{part}}};
+        QJsonObject genCfg{{"temperature", temperature}};
+        if (jsonMode)
+            genCfg["responseMimeType"] = "application/json";
+        QJsonObject body;
+        body["systemInstruction"] = sysInst;
+        body["contents"] = QJsonArray{content};
+        body["generationConfig"] = genCfg;
+        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    }
+
+    req.setTransferTimeout(timeoutMs);
+    QNetworkReply *reply = m_network.post(req, bodyBytes);
+    connect(reply, &QNetworkReply::finished, this, [reply, jsonMode, callback] {
+        const QByteArray raw = reply->readAll();
+        const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+
+        if (netErr != QNetworkReply::NoError) {
+            callback({}, extractAiErrorDetail(errStr, raw));
+            return;
+        }
+
+        const QJsonObject respObj = QJsonDocument::fromJson(raw).object();
+        QString textOut;
+        if (respObj.contains("candidates")) {
+            const QJsonArray cands = respObj.value("candidates").toArray();
+            if (!cands.isEmpty()) {
+                const QJsonArray parts = cands.first().toObject().value("content").toObject().value("parts").toArray();
+                if (!parts.isEmpty())
+                    textOut = parts.first().toObject().value("text").toString();
+            }
+        } else if (respObj.contains("choices")) {
+            const QJsonArray choices = respObj.value("choices").toArray();
+            if (!choices.isEmpty())
+                textOut = choices.first().toObject().value("message").toObject().value("content").toString();
+        }
+
+        textOut = textOut.trimmed();
+        if (jsonMode) {
+            if (textOut.startsWith("```")) {
+                const int nl = textOut.indexOf('\n');
+                if (nl > 0)
+                    textOut = textOut.mid(nl + 1);
+                if (textOut.endsWith("```"))
+                    textOut.chop(3);
+                textOut = textOut.trimmed();
+            }
+            const int firstBrace = textOut.indexOf('{');
+            const int lastBrace = textOut.lastIndexOf('}');
+            if (firstBrace >= 0 && lastBrace > firstBrace)
+                textOut = textOut.mid(firstBrace, lastBrace - firstBrace + 1);
+        }
+
+        if (textOut.isEmpty()) {
+            callback({}, extractAiErrorDetail(tr("Empty response from AI API"), raw));
+            return;
+        }
+        callback(textOut, {});
+    });
+}
+
 void Backend::summarizeMailWithAi() {
     if (m_aiBusy)
         return;
@@ -3027,9 +3331,7 @@ void Backend::summarizeMailWithAi() {
         return;
     }
 
-    const QString apiKey = effectiveAiApiKey();
-    const bool customLocalEndpoint = !m_aiEndpoint.isEmpty();
-    if (apiKey.isEmpty() && !customLocalEndpoint) {
+    if (effectiveAiApiKey().isEmpty() && m_aiEndpoint.isEmpty()) {
         applyHeuristicMailGist();
         rebuildDerivedState();
         saveToDisk();
@@ -3044,137 +3346,67 @@ void Backend::summarizeMailWithAi() {
                                          ? QStringLiteral("<=24 word detailed summary with key action/context")
                                          : QStringLiteral("<=14 word actionable summary"));
     const QString promptText = QStringLiteral(
-        "Today is %1. You are Sapphire, a terse college student assistant. "
-        "Summarize these inbox emails into strict JSON ONLY (no markdown fences) with schema:\n"
+        "Today is %1. Summarize these college inbox emails into strict JSON ONLY (no markdown fences) with schema:\n"
         "{\"digest\":\"1-2 crisp sentences highlighting urgent exams, deadlines, faculty notices, or placements\","
         "\"items\":[{\"id\":\"...\",\"category\":\"EXAM|DEADLINE|FACULTY|PLACEMENT|NOTICE|GENERAL\","
         "\"summary\":\"%2\",\"dueIso\":\"YYYY-MM-DDTHH:mm or empty string\"}]}\n"
         "Emails JSON:\n%3")
         .arg(todayStr, styleHint, QString::fromUtf8(QJsonDocument(payloadItems).toJson(QJsonDocument::Compact)));
 
-    QUrl endpointUrl;
-    QNetworkRequest req;
-    QByteArray bodyBytes;
-
-    if (m_aiProvider == "openai") {
-        const QString ep = m_aiEndpoint.isEmpty() ? QStringLiteral("https://api.openai.com/v1/chat/completions") : m_aiEndpoint;
-        endpointUrl = QUrl(ep);
-        req = QNetworkRequest(endpointUrl);
-        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-        if (!apiKey.isEmpty())
-            req.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
-
-        QJsonObject sysMsg{{"role", "system"}, {"content", "Return valid JSON only."}};
-        QJsonObject usrMsg{{"role", "user"}, {"content", promptText}};
-        QJsonObject body;
-        body["model"] = m_aiModel.isEmpty() ? QStringLiteral("gpt-4o-mini") : m_aiModel;
-        body["temperature"] = 0.2;
-        body["messages"] = QJsonArray{sysMsg, usrMsg};
-        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    } else {
-        const QString model = m_aiModel.isEmpty() ? QStringLiteral("gemini-2.5-flash") : m_aiModel;
-        const QString base = m_aiEndpoint.isEmpty()
-                                 ? QStringLiteral("https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent").arg(model)
-                                 : m_aiEndpoint;
-        QUrl url(base);
-        if (!apiKey.isEmpty())
-            url.setQuery("key=" + QUrl::toPercentEncoding(apiKey));
-        endpointUrl = url;
-        req = QNetworkRequest(endpointUrl);
-        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-
-        QJsonObject part{{"text", promptText}};
-        QJsonObject content{{"parts", QJsonArray{part}}};
-        QJsonObject genCfg{{"temperature", 0.2}, {"responseMimeType", "application/json"}};
-        QJsonObject body;
-        body["contents"] = QJsonArray{content};
-        body["generationConfig"] = genCfg;
-        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    }
-
-    req.setTransferTimeout(25000);
     m_aiBusy = true;
     emit busyChanged();
 
-    QNetworkReply *reply = m_network.post(req, bodyBytes);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        m_aiBusy = false;
-        emit busyChanged();
-        reply->deleteLater();
+    postAiPrompt(QStringLiteral("You are Sapphire's inbox assistant. Return strict valid JSON only."),
+                 promptText, true, 0.2, 25000,
+                 [this](const QString &textOut, const QString &err) {
+                     m_aiBusy = false;
+                     emit busyChanged();
+                     if (!err.isEmpty()) {
+                         applyHeuristicMailGist();
+                         rebuildDerivedState();
+                         saveToDisk();
+                         setError(tr("AI mail gist failed: %1").arg(err));
+                         return;
+                     }
+                     QJsonParseError parseErr;
+                     const QJsonDocument parsed = QJsonDocument::fromJson(textOut.toUtf8(), &parseErr);
+                     if (parseErr.error != QJsonParseError::NoError || !parsed.isObject()) {
+                         applyHeuristicMailGist();
+                         rebuildDerivedState();
+                         saveToDisk();
+                         setError(tr("AI returned unexpected format; applied local mail gist."));
+                         return;
+                     }
 
-        if (reply->error() != QNetworkReply::NoError) {
-            setError(tr("AI mail gist failed: %1").arg(reply->errorString()));
-            return;
-        }
+                     const QJsonObject gistObj = parsed.object();
+                     const QString digest = gistObj.value("digest").toString().trimmed();
+                     if (!digest.isEmpty())
+                         m_mailDigest = digest;
 
-        const QByteArray raw = reply->readAll();
-        const QJsonDocument respDoc = QJsonDocument::fromJson(raw);
-        const QJsonObject respObj = respDoc.object();
+                     QHash<QString, QJsonObject> updatesById;
+                     for (const auto &v : gistObj.value("items").toArray()) {
+                         const QJsonObject o = v.toObject();
+                         updatesById.insert(o.value("id").toString(), o);
+                     }
+                     for (auto &m : m_mailItems) {
+                         if (!updatesById.contains(m.id))
+                             continue;
+                         const QJsonObject u = updatesById.value(m.id);
+                         const QString cat = u.value("category").toString().trimmed().toUpper();
+                         if (!cat.isEmpty())
+                             m.category = cat;
+                         const QString sum = u.value("summary").toString().trimmed();
+                         if (!sum.isEmpty())
+                             m.summary = sum;
+                         const QString due = u.value("dueIso").toString().trimmed();
+                         if (!due.isEmpty())
+                             m.actionDateIso = due;
+                     }
 
-        QString textOut;
-        if (respObj.contains("candidates")) {
-            const QJsonArray cands = respObj.value("candidates").toArray();
-            if (!cands.isEmpty()) {
-                const QJsonArray parts = cands.first().toObject().value("content").toObject().value("parts").toArray();
-                if (!parts.isEmpty())
-                    textOut = parts.first().toObject().value("text").toString();
-            }
-        } else if (respObj.contains("choices")) {
-            const QJsonArray choices = respObj.value("choices").toArray();
-            if (!choices.isEmpty())
-                textOut = choices.first().toObject().value("message").toObject().value("content").toString();
-        }
-
-        textOut = textOut.trimmed();
-        if (textOut.startsWith("```")) {
-            const int nl = textOut.indexOf('\n');
-            if (nl > 0)
-                textOut = textOut.mid(nl + 1);
-            if (textOut.endsWith("```"))
-                textOut.chop(3);
-            textOut = textOut.trimmed();
-        }
-        const int firstBrace = textOut.indexOf('{');
-        const int lastBrace = textOut.lastIndexOf('}');
-        if (firstBrace >= 0 && lastBrace > firstBrace)
-            textOut = textOut.mid(firstBrace, lastBrace - firstBrace + 1);
-
-        QJsonParseError parseErr;
-        const QJsonDocument parsed = QJsonDocument::fromJson(textOut.toUtf8(), &parseErr);
-        if (parseErr.error != QJsonParseError::NoError || !parsed.isObject()) {
-            setError(tr("AI returned unexpected format; using local mail gist."));
-            return;
-        }
-
-        const QJsonObject gistObj = parsed.object();
-        const QString digest = gistObj.value("digest").toString().trimmed();
-        if (!digest.isEmpty())
-            m_mailDigest = digest;
-
-        QHash<QString, QJsonObject> updatesById;
-        for (const auto &v : gistObj.value("items").toArray()) {
-            const QJsonObject o = v.toObject();
-            updatesById.insert(o.value("id").toString(), o);
-        }
-        for (auto &m : m_mailItems) {
-            if (!updatesById.contains(m.id))
-                continue;
-            const QJsonObject u = updatesById.value(m.id);
-            const QString cat = u.value("category").toString().trimmed().toUpper();
-            if (!cat.isEmpty())
-                m.category = cat;
-            const QString sum = u.value("summary").toString().trimmed();
-            if (!sum.isEmpty())
-                m.summary = sum;
-            const QString due = u.value("dueIso").toString().trimmed();
-            if (!due.isEmpty())
-                m.actionDateIso = due;
-        }
-
-        rebuildDerivedState();
-        saveToDisk();
-        setStatus(tr("Updated AI Mail Gist."));
-    });
+                     rebuildDerivedState();
+                     saveToDisk();
+                     setStatus(tr("Updated AI Mail Gist."));
+                 });
 }
 
 QString Backend::convertMailToTask(const QString &mailId) {
@@ -3234,58 +3466,533 @@ void Backend::clearWebCache() {
 }
 
 void Backend::testAiConnection() {
-    const QString apiKey = effectiveAiApiKey();
-    const bool customLocal = !m_aiEndpoint.isEmpty();
-    if (apiKey.isEmpty() && !customLocal) {
-        setError(tr("Add an AI API key or custom endpoint first."));
-        return;
-    }
     if (m_aiBusy)
         return;
-
-    QNetworkRequest req;
-    QByteArray bodyBytes;
-    if (m_aiProvider == "openai") {
-        const QString ep = m_aiEndpoint.isEmpty() ? QStringLiteral("https://api.openai.com/v1/chat/completions") : m_aiEndpoint;
-        req = QNetworkRequest(QUrl(ep));
-        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-        if (!apiKey.isEmpty())
-            req.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
-        QJsonObject msg{{"role", "user"}, {"content", "Reply with OK"}};
-        QJsonObject body{{"model", m_aiModel.isEmpty() ? QStringLiteral("gpt-4o-mini") : m_aiModel},
-                         {"max_tokens", 8},
-                         {"messages", QJsonArray{msg}}};
-        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    } else {
-        const QString model = m_aiModel.isEmpty() ? QStringLiteral("gemini-2.5-flash") : m_aiModel;
-        const QString base = m_aiEndpoint.isEmpty()
-                                 ? QStringLiteral("https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent").arg(model)
-                                 : m_aiEndpoint;
-        QUrl url(base);
-        if (!apiKey.isEmpty())
-            url.setQuery("key=" + QUrl::toPercentEncoding(apiKey));
-        req = QNetworkRequest(url);
-        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-        QJsonObject part{{"text", "Reply with OK"}};
-        QJsonObject content{{"parts", QJsonArray{part}}};
-        QJsonObject body{{"contents", QJsonArray{content}}};
-        bodyBytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    }
-
-    req.setTransferTimeout(15000);
     m_aiBusy = true;
     emit busyChanged();
-    QNetworkReply *reply = m_network.post(req, bodyBytes);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        m_aiBusy = false;
-        emit busyChanged();
-        reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            setError(tr("AI check failed: %1").arg(reply->errorString()));
-            return;
+    postAiPrompt(QStringLiteral("Reply concisely."), QStringLiteral("Reply with OK"),
+                 false, 0.0, 15000,
+                 [this](const QString &, const QString &err) {
+                     m_aiBusy = false;
+                     emit busyChanged();
+                     if (!err.isEmpty()) {
+                         setError(tr("AI check failed: %1").arg(err));
+                         return;
+                     }
+                     setStatus(tr("AI API connection verified."));
+                 });
+}
+
+QString Backend::bluStatusMood() const {
+    if (m_bluBusy)
+        return QStringLiteral("thinking");
+    if (m_overdueCount > 0)
+        return QStringLiteral("alert");
+    for (const auto &c : m_courses) {
+        if (c.totalClasses > 0 && (100.0 * c.attended / c.totalClasses) < c.minAttendance)
+            return QStringLiteral("alert");
+    }
+    return QStringLiteral("idle");
+}
+
+QJsonObject Backend::buildBluContextObject(const QString &courseIdFilter) const {
+    QJsonObject ctx;
+    const QDateTime cur = now();
+    ctx["nowIso"] = cur.toString(Qt::ISODate);
+    ctx["dayOfWeek"] = cur.date().dayOfWeek();
+    ctx["dayName"] = QLocale::c().dayName(cur.date().dayOfWeek(), QLocale::LongFormat);
+    ctx["semester"] = m_semesterName;
+    ctx["overallAttendancePercent"] = m_overallAttendance;
+    ctx["dailyStudyGoalMinutes"] = m_dailyStudyGoalMinutes;
+    ctx["focusMinutesToday"] = focusMinutesToday();
+    ctx["studyStreakDays"] = m_studyStreakDays;
+
+    if (!m_studentProfile.isEmpty())
+        ctx["student"] = QJsonObject::fromVariantMap(m_studentProfile);
+
+    QJsonArray coursesArr;
+    for (const auto &c : m_courses) {
+        if (!courseIdFilter.isEmpty() && c.id != courseIdFilter)
+            continue;
+        QJsonObject o;
+        o["code"] = c.code;
+        o["name"] = c.name;
+        o["attended"] = c.attended;
+        o["totalClasses"] = c.totalClasses;
+        o["minAttendance"] = c.minAttendance;
+        o["attendancePercent"] = c.totalClasses > 0 ? (100.0 * c.attended / c.totalClasses) : 100.0;
+        o["safeToSkip"] = safeSkipCount(c.attended, c.totalClasses, c.minAttendance);
+        o["mustAttend"] = mustAttendCount(c.attended, c.totalClasses, c.minAttendance);
+        o["credits"] = c.credits;
+        QJsonArray syl;
+        for (const auto &u : m_syllabusUnits) {
+            if (u.courseId == c.id)
+                syl.append(QJsonObject{{"title", u.title}, {"topics", u.topics}, {"status", u.status}});
         }
-        setStatus(tr("AI API connection verified."));
+        o["syllabus"] = syl;
+        coursesArr.append(o);
+    }
+    ctx["courses"] = coursesArr;
+
+    QJsonArray slotsArr;
+    for (const auto &s : m_slots) {
+        if (!courseIdFilter.isEmpty() && s.courseId != courseIdFilter)
+            continue;
+        const Course *c = findCourse(s.courseId);
+        slotsArr.append(QJsonObject{
+            {"dayOfWeek", s.dayOfWeek},
+            {"start", s.startTime},
+            {"end", s.endTime},
+            {"courseCode", c ? c->code : QString()},
+            {"kind", s.kind},
+            {"room", s.room}
+        });
+    }
+    ctx["timetable"] = slotsArr;
+
+    QJsonArray tasksArr;
+    for (const auto &t : m_tasks) {
+        if (t.completed || (!courseIdFilter.isEmpty() && t.courseId != courseIdFilter))
+            continue;
+        const Course *c = findCourse(t.courseId);
+        tasksArr.append(QJsonObject{
+            {"title", t.title},
+            {"kind", t.kind},
+            {"dueIso", t.dueIso},
+            {"courseCode", c ? c->code : QString()}
+        });
+    }
+    ctx["pendingDeadlines"] = tasksArr;
+
+    QJsonArray notesArr;
+    int noteChars = 0;
+    for (const auto &n : m_notes) {
+        if (!courseIdFilter.isEmpty() && n.courseId != courseIdFilter)
+            continue;
+        const Course *c = findCourse(n.courseId);
+        const QString body = n.body.left(450);
+        notesArr.append(QJsonObject{{"courseCode", c ? c->code : QString()}, {"title", n.title}, {"excerpt", body}});
+        noteChars += body.size();
+        if (notesArr.size() >= 8 || noteChars >= 2200)
+            break;
+    }
+    ctx["notes"] = notesArr;
+
+    QJsonArray pdfArr;
+    int pdfBudget = 3200;
+    for (const auto &d : m_documents) {
+        if (!courseIdFilter.isEmpty() && d.courseId != courseIdFilter)
+            continue;
+        if (!d.pathOrUrl.endsWith(".pdf", Qt::CaseInsensitive) || !QFileInfo::exists(d.pathOrUrl))
+            continue;
+        const QString snippet = extractPdfSnippet(d.pathOrUrl, std::min(1100, pdfBudget));
+        if (snippet.isEmpty())
+            continue;
+        const Course *c = findCourse(d.courseId);
+        pdfArr.append(QJsonObject{{"courseCode", c ? c->code : QString()}, {"title", d.title}, {"excerpt", snippet}});
+        pdfBudget -= snippet.size();
+        if (pdfArr.size() >= 4 || pdfBudget <= 200)
+            break;
+    }
+    ctx["pdfExtracts"] = pdfArr;
+
+    QJsonArray mailArr;
+    for (const auto &m : m_mailItems) {
+        if (m.dismissed)
+            continue;
+        mailArr.append(QJsonObject{{"category", m.category}, {"sender", m.sender}, {"subject", m.subject}, {"summary", m.summary}, {"due", m.actionDateIso}});
+        if (mailArr.size() >= 8)
+            break;
+    }
+    if (!mailArr.isEmpty())
+        ctx["recentMail"] = mailArr;
+
+    ctx["dueFlashcardCount"] = m_dueFlashcardCount;
+    return ctx;
+}
+
+void Backend::applyOfflineCourseworkSummary(const QString &courseIdFilter) {
+    QStringList lines;
+    lines << QStringLiteral("**Blu Offline Coursework Brief**");
+    if (m_courses.isEmpty()) {
+        lines << tr("No courses synced yet. Run **Sync SICSR** or **Sync Attendance** in Portal to populate your subjects.");
+    } else {
+        for (const auto &c : m_courses) {
+            if (!courseIdFilter.isEmpty() && c.id != courseIdFilter)
+                continue;
+            const double pct = c.totalClasses > 0 ? (100.0 * c.attended / c.totalClasses) : 100.0;
+            const int need = mustAttendCount(c.attended, c.totalClasses, c.minAttendance);
+            const int skip = safeSkipCount(c.attended, c.totalClasses, c.minAttendance);
+            QString attStatus = (c.totalClasses == 0)
+                                    ? tr("No classes logged")
+                                    : (need > 0 ? tr("**%1%** (Attend next %2 to hit %3%)").arg(pct, 0, 'f', 1).arg(need).arg(c.minAttendance)
+                                                : tr("**%1%** (Safe to skip %2)").arg(pct, 0, 'f', 1).arg(skip));
+            QStringList activeUnits;
+            int doneCount = 0;
+            int totalUnits = 0;
+            for (const auto &u : m_syllabusUnits) {
+                if (u.courseId == c.id) {
+                    ++totalUnits;
+                    if (u.status == "done")
+                        ++doneCount;
+                    else if (activeUnits.size() < 2)
+                        activeUnits << u.title;
+                }
+            }
+            lines << QStringLiteral("- **%1 · %2**: %3 · Syllabus %4/%5%6")
+                         .arg(c.code, c.name, attStatus)
+                         .arg(doneCount)
+                         .arg(totalUnits)
+                         .arg(activeUnits.isEmpty() ? QString() : QStringLiteral(" · Focus: ") + activeUnits.join(", "));
+        }
+    }
+    if (m_pendingTaskCount > 0)
+        lines << tr("\n**Pending Deadlines**: %1 open (%2 overdue).").arg(m_pendingTaskCount).arg(m_overdueCount);
+    m_bluSummary = lines.join("\n");
+    emit bluChanged();
+    saveToDisk();
+}
+
+void Backend::applyOfflineScheduleOptimizer() {
+    QVariantList plan;
+    const QDate today = now().date();
+    const QTime curTime = now().time();
+
+    // Rank courses by lowest attendance risk, upcoming exam/task urgency, and open syllabus units
+    struct RankedCourse {
+        QString id;
+        QString code;
+        QString name;
+        QString reason;
+        QString priority;
+        double score = 0.0;
+    };
+    QVector<RankedCourse> ranked;
+    for (const auto &c : m_courses) {
+        double score = 0.0;
+        QStringList reasons;
+        const int need = mustAttendCount(c.attended, c.totalClasses, c.minAttendance);
+        if (need > 0) {
+            score += 60.0 + need * 5.0;
+            reasons << tr("Attendance below %1% (need %2)").arg(c.minAttendance).arg(need);
+        }
+        int openTasks = 0;
+        for (const auto &t : m_tasks) {
+            if (!t.completed && t.courseId == c.id)
+                ++openTasks;
+        }
+        if (openTasks > 0) {
+            score += openTasks * 25.0;
+            reasons << tr("%1 pending deadline(s)").arg(openTasks);
+        }
+        int todoUnits = 0;
+        QString nextTopic;
+        for (const auto &u : m_syllabusUnits) {
+            if (u.courseId == c.id && u.status != "done") {
+                ++todoUnits;
+                if (nextTopic.isEmpty())
+                    nextTopic = u.title;
+            }
+        }
+        if (todoUnits > 0) {
+            score += todoUnits * 8.0;
+            reasons << tr("Cover %1").arg(nextTopic);
+        }
+        if (reasons.isEmpty())
+            reasons << tr("Keep %1% momentum with active recall").arg(c.minAttendance);
+        RankedCourse rc;
+        rc.id = c.id;
+        rc.code = c.code;
+        rc.name = c.name;
+        rc.reason = reasons.join(" · ");
+        rc.priority = (score >= 45.0) ? "high" : (score >= 15.0 ? "medium" : "normal");
+        rc.score = score;
+        ranked.append(rc);
+    }
+    std::sort(ranked.begin(), ranked.end(), [](const RankedCourse &a, const RankedCourse &b) {
+        return a.score > b.score;
     });
+
+    if (ranked.isEmpty()) {
+        RankedCourse fallback;
+        fallback.code = "STUDY";
+        fallback.name = tr("Study Block");
+        fallback.reason = tr("Add courses or sync SICSR timetable so Blu can target your exact subjects.");
+        fallback.priority = "medium";
+        ranked.append(fallback);
+    }
+
+    auto slotFree = [&](int dow, int startMin, int durMin) {
+        const int endMin = startMin + durMin;
+        for (const auto &s : m_slots) {
+            if (s.dayOfWeek != dow)
+                continue;
+            const QTime st = QTime::fromString(s.startTime, "HH:mm");
+            const QTime en = QTime::fromString(s.endTime, "HH:mm");
+            if (!st.isValid() || !en.isValid())
+                continue;
+            const int sMin = st.hour() * 60 + st.minute();
+            const int eMin = en.hour() * 60 + en.minute();
+            if (startMin < eMin && endMin > sMin)
+                return false;
+        }
+        return true;
+    };
+
+    const QVector<int> candidateHours = {9, 11, 14, 16, 18, 20};
+    int assigned = 0;
+    for (int dOffset = 0; dOffset < 2 && assigned < 4; ++dOffset) {
+        const QDate d = today.addDays(dOffset);
+        const int dow = d.dayOfWeek();
+        const QString dLabel = (dOffset == 0) ? tr("Today") : tr("Tomorrow");
+        for (int hr : candidateHours) {
+            if (assigned >= 4)
+                break;
+            if (dOffset == 0 && hr * 60 <= curTime.hour() * 60 + curTime.minute() + 15)
+                continue;
+            if (!slotFree(dow, hr * 60, 45))
+                continue;
+            const auto &rc = ranked[assigned % ranked.size()];
+            QVariantMap blk;
+            blk["id"] = makeId();
+            blk["dayOfWeek"] = dow;
+            blk["dayLabel"] = dLabel;
+            blk["startTime"] = QStringLiteral("%1:00").arg(hr, 2, 10, QLatin1Char('0'));
+            blk["durationMin"] = 45;
+            blk["courseId"] = rc.id;
+            blk["courseCode"] = rc.code;
+            blk["title"] = rc.name.isEmpty() ? tr("Focused Study Block") : tr("%1 Deep Work").arg(rc.code);
+            blk["reason"] = rc.reason;
+            blk["priority"] = rc.priority;
+            blk["applied"] = false;
+            plan.append(blk);
+            ++assigned;
+        }
+    }
+
+    m_bluSchedulePlan = plan;
+    m_bluLastOptimizedIso = now().toString("HH:mm");
+    emit bluChanged();
+    saveToDisk();
+}
+
+void Backend::askBlu(const QString &question, const QString &courseId) {
+    const QString q = question.trimmed();
+    if (q.isEmpty() || m_bluBusy)
+        return;
+
+    const QString tLabel = now().toString("HH:mm");
+    m_bluMessages.append(QVariantMap{{"role", "user"}, {"text", q}, {"time", tLabel}, {"isError", false}});
+    while (m_bluMessages.size() > 30)
+        m_bluMessages.removeFirst();
+    emit bluChanged();
+
+    const QJsonObject ctx = buildBluContextObject(courseId);
+    if (effectiveAiApiKey().isEmpty() && m_aiEndpoint.isEmpty()) {
+        applyOfflineCourseworkSummary(courseId);
+        m_bluMessages.append(QVariantMap{
+            {"role", "blu"},
+            {"text", tr("Add a Gemini or OpenAI API key in **Settings -> AI Mail Gist** for live tutoring answers.\n\nMeanwhile, here is your live coursework snapshot:\n\n%1").arg(m_bluSummary)},
+            {"time", now().toString("HH:mm")},
+            {"isError", false}
+        });
+        emit bluChanged();
+        saveToDisk();
+        return;
+    }
+
+    QJsonArray history;
+    const int startIdx = std::max(0, static_cast<int>(m_bluMessages.size()) - 7);
+    for (int i = startIdx; i < m_bluMessages.size() - 1; ++i) {
+        const QVariantMap m = m_bluMessages[i].toMap();
+        if (!m.value("isError").toBool())
+            history.append(QJsonObject{{"role", m.value("role").toString()}, {"text", m.value("text").toString().left(400)}});
+    }
+
+    const QString sysPrompt = QStringLiteral(
+        "You are Blu, the brilliant, concise AI teacher and mascot inside Sapphire for a SICSR university student. "
+        "You have live access to their official Moodle attendance (including exact attended/total and skip margin), "
+        "SICSR timetable, syllabus units, Markdown notes, attached PDF extracts, pending deadlines, and Gmail notices. "
+        "Teach clearly using short structured Markdown bullets, exact course codes, and concrete numbers. Never invent nonexistent courses or attendance numbers.");
+    const QString userPrompt = QStringLiteral("Context JSON:\n%1\n\nRecent conversation:\n%2\n\nStudent question: %3")
+                                   .arg(QString::fromUtf8(QJsonDocument(ctx).toJson(QJsonDocument::Compact)),
+                                        QString::fromUtf8(QJsonDocument(history).toJson(QJsonDocument::Compact)),
+                                        q);
+
+    m_bluBusy = true;
+    emit bluChanged();
+    postAiPrompt(sysPrompt, userPrompt, false, 0.35, 30000,
+                 [this](const QString &textOut, const QString &err) {
+                     m_bluBusy = false;
+                     if (!err.isEmpty()) {
+                         m_bluMessages.append(QVariantMap{
+                             {"role", "blu"},
+                             {"text", tr("I hit an API error: %1\n\nCheck your model (`gemini-2.5-flash`) & API key in **Settings -> AI Mail Gist**.").arg(err)},
+                             {"time", now().toString("HH:mm")},
+                             {"isError", true}
+                         });
+                         setError(tr("Blu AI error: %1").arg(err));
+                     } else {
+                         m_bluMessages.append(QVariantMap{
+                             {"role", "blu"},
+                             {"text", textOut},
+                             {"time", now().toString("HH:mm")},
+                             {"isError", false}
+                         });
+                     }
+                     emit bluChanged();
+                     saveToDisk();
+                 });
+}
+
+void Backend::summarizeCourseworkWithBlu(const QString &courseId) {
+    if (m_bluBusy)
+        return;
+
+    if (effectiveAiApiKey().isEmpty() && m_aiEndpoint.isEmpty()) {
+        applyOfflineCourseworkSummary(courseId);
+        setStatus(tr("Generated offline coursework brief (add AI key for deep LLM tutoring)."));
+        return;
+    }
+
+    const QJsonObject ctx = buildBluContextObject(courseId);
+    const QString sysPrompt = QStringLiteral(
+        "You are Blu, Sapphire's AI teacher. Synthesize the student's coursework, attached PDF excerpts, notes, syllabus progress, deadlines, "
+        "and Moodle attendance into a crisp, high-signal Markdown study brief with concrete priorities.");
+    const QString userPrompt = QStringLiteral(
+        "Create a concise Coursework & Attendance Brief (under 240 words) with bullet points per priority course, what to study next, and attendance safety:\n%1")
+                                   .arg(QString::fromUtf8(QJsonDocument(ctx).toJson(QJsonDocument::Compact)));
+
+    m_bluBusy = true;
+    emit bluChanged();
+    postAiPrompt(sysPrompt, userPrompt, false, 0.25, 30000,
+                 [this, courseId](const QString &textOut, const QString &err) {
+                     m_bluBusy = false;
+                     if (!err.isEmpty()) {
+                         applyOfflineCourseworkSummary(courseId);
+                         setError(tr("Blu brief failed (showing offline brief): %1").arg(err));
+                         return;
+                     }
+                     m_bluSummary = textOut;
+                     emit bluChanged();
+                     saveToDisk();
+                     setStatus(tr("Blu updated your coursework brief."));
+                 });
+}
+
+void Backend::optimizeScheduleWithBlu() {
+    if (m_bluBusy)
+        return;
+
+    if (effectiveAiApiKey().isEmpty() && m_aiEndpoint.isEmpty()) {
+        applyOfflineScheduleOptimizer();
+        setStatus(tr("Generated conflict-free offline schedule blocks."));
+        return;
+    }
+
+    const QJsonObject ctx = buildBluContextObject();
+    const QString sysPrompt = QStringLiteral(
+        "You are Blu, Sapphire's academic scheduler. Return strict JSON ONLY with no markdown fences matching: "
+        "{\"summary\":\"2-sentence strategy summarizing attendance priorities & exam prep\","
+        "\"blocks\":[{\"dayOfWeek\":1,\"dayLabel\":\"Today|Tomorrow|Wed\",\"startTime\":\"HH:mm\",\"durationMin\":45,"
+        "\"courseCode\":\"CODE\",\"title\":\"Concise study focus\",\"reason\":\"Why this time & course\",\"priority\":\"high|medium|normal\"}]}");
+    const QString userPrompt = QStringLiteral(
+        "Avoid ALL conflicts with timetable[] classes! Fill 4 open slots across Today/Tomorrow prioritized by lowest attendance, pending deadlines/exams, and unfinished syllabus:\n%1")
+                                   .arg(QString::fromUtf8(QJsonDocument(ctx).toJson(QJsonDocument::Compact)));
+
+    m_bluBusy = true;
+    emit bluChanged();
+    postAiPrompt(sysPrompt, userPrompt, true, 0.2, 30000,
+                 [this](const QString &textOut, const QString &err) {
+                     m_bluBusy = false;
+                     if (!err.isEmpty()) {
+                         applyOfflineScheduleOptimizer();
+                         setError(tr("Blu schedule AI failed (used offline optimizer): %1").arg(err));
+                         return;
+                     }
+                     QJsonParseError parseErr;
+                     const QJsonDocument parsed = QJsonDocument::fromJson(textOut.toUtf8(), &parseErr);
+                     if (parseErr.error != QJsonParseError::NoError || !parsed.isObject()) {
+                         applyOfflineScheduleOptimizer();
+                         setError(tr("Blu returned unexpected schedule format; used offline optimizer."));
+                         return;
+                     }
+                     const QJsonObject obj = parsed.object();
+                     const QString summary = obj.value("summary").toString().trimmed();
+                     if (!summary.isEmpty())
+                         m_bluSummary = summary;
+
+                     QVariantList plan;
+                     for (const auto &v : obj.value("blocks").toArray()) {
+                         const QJsonObject b = v.toObject();
+                         const QString code = b.value("courseCode").toString().trimmed();
+                         QVariantMap blk;
+                         blk["id"] = makeId();
+                         blk["dayOfWeek"] = std::clamp(b.value("dayOfWeek").toInt(now().date().dayOfWeek()), 1, 7);
+                         blk["dayLabel"] = b.value("dayLabel").toString("Today");
+                         blk["startTime"] = b.value("startTime").toString("16:00");
+                         blk["durationMin"] = std::clamp(b.value("durationMin").toInt(45), 20, 120);
+                         blk["courseId"] = matchCourseIdForText(code + " " + b.value("title").toString(), {});
+                         blk["courseCode"] = code;
+                         blk["title"] = b.value("title").toString();
+                         blk["reason"] = b.value("reason").toString();
+                         blk["priority"] = b.value("priority").toString("medium");
+                         blk["applied"] = false;
+                         plan.append(blk);
+                     }
+                     if (plan.isEmpty()) {
+                         applyOfflineScheduleOptimizer();
+                     } else {
+                         m_bluSchedulePlan = plan;
+                         m_bluLastOptimizedIso = now().toString("HH:mm");
+                         emit bluChanged();
+                         saveToDisk();
+                     }
+                     setStatus(tr("Blu optimized your study schedule."));
+                 });
+}
+
+bool Backend::applyBluScheduleBlock(int index) {
+    if (index < 0 || index >= m_bluSchedulePlan.size())
+        return false;
+    QVariantMap blk = m_bluSchedulePlan[index].toMap();
+    if (blk.value("applied").toBool())
+        return false;
+
+    const int dow = std::clamp(blk.value("dayOfWeek", now().date().dayOfWeek()).toInt(), 1, 7);
+    const QString startStr = blk.value("startTime", "16:00").toString();
+    const int dur = std::clamp(blk.value("durationMin", 45).toInt(), 20, 120);
+    const QTime st = QTime::fromString(startStr, "HH:mm");
+    const QString endStr = st.isValid() ? st.addSecs(dur * 60).toString("HH:mm") : QStringLiteral("16:45");
+    const QString courseId = blk.value("courseId").toString();
+    const QString title = blk.value("title").toString();
+
+    if (!courseId.isEmpty())
+        addSlot(courseId, dow, startStr, endStr, tr("Blu Plan"), "Study");
+    addAlarm(title.isEmpty() ? tr("Blu Study Block") : title, startStr, "once", courseId);
+
+    blk["applied"] = true;
+    m_bluSchedulePlan[index] = blk;
+    emit bluChanged();
+    saveToDisk();
+    return true;
+}
+
+int Backend::applyAllBluScheduleBlocks() {
+    int count = 0;
+    for (int i = 0; i < m_bluSchedulePlan.size(); ++i) {
+        if (applyBluScheduleBlock(i))
+            ++count;
+    }
+    if (count > 0)
+        setStatus(tr("Applied %n Blu study blocks + alarms.", "", count));
+    return count;
+}
+
+void Backend::clearBluChat() {
+    m_bluMessages.clear();
+    emit bluChanged();
+    saveToDisk();
 }
 
 QString Backend::matchCourseIdForText(const QString &text, const QString &fallbackId) const {
@@ -3779,16 +4486,16 @@ void Backend::loadSampleSemester() {
 
     Course cs{"cs301", "CS 301", "Data Structures & Algorithms", "Dr. Maya Lin",
               "mlin@example.edu", "Room 303", "#60A5FA", 4.0, 21, 24, 75, 91.5,
-              "https://lms.sicsr.ac.in/my/"};
+              "https://lms.sicsr.ac.in/my/", -1.0, {}};
     Course math{"math214", "MATH 214", "Research Methodology", "Mr. Arun Kumar",
                 "akumar@example.edu", "Room 203", "#34D399", 3.0, 14, 19, 75, 84.0,
-                "https://lms.sicsr.ac.in/my/"};
+                "https://lms.sicsr.ac.in/my/", -1.0, {}};
     Course phys{"bpp302", "BPP 302", "Best Programming Practices", "Mr. Saket Patrikar",
                 "spatrikar@example.edu", "Lab 305", "#F472B6", 4.0, 18, 21, 75, 88.0,
-                "https://lms.sicsr.ac.in/my/"};
+                "https://lms.sicsr.ac.in/my/", -1.0, {}};
     Course hum{"ls110", "LS 110", "Lean Startup", "Ms. Sayali Bedre",
                "sbedre@example.edu", "Room 207", "#FBBF24", 2.0, 11, 12, 75, 94.0,
-               "https://lms.sicsr.ac.in/my/"};
+               "https://lms.sicsr.ac.in/my/", -1.0, {}};
     m_courses = {cs, math, phys, hum};
 
     const QTime nextHr = QTime(std::min(20, std::max(8, now().time().hour())), 30);
@@ -3907,8 +4614,14 @@ void Backend::clearAllData() {
     m_mailItems.clear();
     m_mailDigest.clear();
     m_mailLastSyncedIso.clear();
+    m_bluMessages.clear();
+    m_bluSchedulePlan.clear();
+    m_bluSummary.clear();
+    m_bluLastOptimizedIso.clear();
+    m_lmsAttendanceLastSyncedIso.clear();
     m_focusMinutesToday = 0;
     commitMutation();
+    emit bluChanged();
     emit focusChanged();
     setStatus(tr("Cleared semester data."));
 }

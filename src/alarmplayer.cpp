@@ -3,7 +3,6 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QtEndian>
@@ -25,54 +24,54 @@ QByteArray buildWavForProfile(const QString &profile, double volume) {
     QVector<ToneNote> notes;
 
     if (profile == "pulse") {
-        // Digital Radar: sharp dual-tone brutalist pulse
-        totalSec = 1.20;
+        // Digital Radar: crisp high-audibility dual radar pulse
+        totalSec = 1.25;
         notes = {
-            {0.00, 0.14, 880.00, 0.15, 3.0},
-            {0.18, 0.14, 1174.66, 0.15, 3.0},
-            {0.46, 0.14, 880.00, 0.15, 3.0},
-            {0.64, 0.22, 1174.66, 0.15, 3.5}
+            {0.00, 0.16, 880.00, 0.35, 2.4},
+            {0.19, 0.16, 1174.66, 0.35, 2.4},
+            {0.48, 0.16, 880.00, 0.35, 2.4},
+            {0.67, 0.28, 1174.66, 0.35, 2.8}
         };
     } else if (profile == "beacon") {
-        // Deep Sub-Bell: calm, warm low resonance + crystal overtone
+        // Deep Sub-Bell: rich low resonance + bright crystal overtone
         totalSec = 1.65;
         notes = {
-            {0.00, 1.40, 261.63, 0.40, 2.2},
-            {0.00, 1.10, 523.25, 0.20, 3.4},
-            {0.35, 1.15, 392.00, 0.25, 2.8}
+            {0.00, 1.35, 329.63, 0.45, 2.2},
+            {0.00, 1.15, 659.25, 0.25, 3.0},
+            {0.34, 1.20, 493.88, 0.30, 2.5}
         };
     } else if (profile == "klaxon") {
-        // Exam Urgent: high-contrast triad alert
-        totalSec = 1.30;
+        // Exam Urgent: unmistakable sharp triad alert
+        totalSec = 1.35;
         notes = {
-            {0.00, 0.18, 987.77, 0.45, 2.5},
-            {0.20, 0.18, 783.99, 0.45, 2.5},
-            {0.42, 0.18, 987.77, 0.45, 2.5},
-            {0.62, 0.18, 783.99, 0.45, 2.5},
-            {0.84, 0.36, 1318.51, 0.40, 3.0}
+            {0.00, 0.19, 1046.50, 0.50, 2.0},
+            {0.21, 0.19, 830.61, 0.50, 2.0},
+            {0.44, 0.19, 1046.50, 0.50, 2.0},
+            {0.65, 0.19, 830.61, 0.50, 2.0},
+            {0.88, 0.40, 1318.51, 0.45, 2.4}
         };
     } else if (profile == "zen") {
-        // Soft Pentatonic: gentle marimba-like morning recall chord
+        // Soft Pentatonic: clear morning chime recall chord
         totalSec = 1.60;
         notes = {
-            {0.00, 0.45, 440.00, 0.12, 4.8},
-            {0.22, 0.45, 523.25, 0.12, 4.8},
-            {0.44, 0.50, 659.25, 0.12, 4.5},
-            {0.68, 0.85, 880.00, 0.14, 3.8}
+            {0.00, 0.48, 523.25, 0.22, 4.0},
+            {0.20, 0.48, 659.25, 0.22, 4.0},
+            {0.40, 0.55, 783.99, 0.22, 3.8},
+            {0.62, 0.90, 1046.50, 0.24, 3.2}
         };
     } else {
         // Default "chime": crisp harmonic ascent (C5 -> E5 -> G5 -> C6)
-        totalSec = 1.35;
+        totalSec = 1.40;
         notes = {
-            {0.00, 0.35, 523.25, 0.30, 5.2},
-            {0.18, 0.35, 659.25, 0.30, 5.2},
-            {0.36, 0.45, 783.99, 0.30, 5.0},
-            {0.56, 0.78, 1046.50, 0.30, 4.6}
+            {0.00, 0.38, 523.25, 0.38, 4.0},
+            {0.17, 0.38, 659.25, 0.38, 4.0},
+            {0.34, 0.48, 783.99, 0.38, 3.8},
+            {0.52, 0.84, 1046.50, 0.40, 3.4}
         };
     }
 
     const int totalSamples = static_cast<int>(sampleRate * totalSec);
-    const double gain = std::clamp(volume, 0.15, 1.0) * 0.32;
+    const double gain = std::clamp(volume, 0.15, 1.0) * 0.65;
 
     QByteArray pcm;
     pcm.resize(totalSamples * 2);
@@ -84,14 +83,15 @@ QByteArray buildWavForProfile(const QString &profile, double volume) {
         for (const auto &n : notes) {
             if (t >= n.startSec && t < n.startSec + n.durSec) {
                 const double local = t - n.startSec;
-                const double attack = std::min(1.0, local / 0.012);
+                const double attack = std::min(1.0, local / 0.008);
                 const double decay = std::exp(-local * n.decayRate);
                 const double wave = std::sin(2.0 * M_PI * n.freqHz * local)
-                                    + n.harmonicGain * std::sin(4.0 * M_PI * n.freqHz * local);
+                                    + n.harmonicGain * std::sin(4.0 * M_PI * n.freqHz * local)
+                                    + (n.harmonicGain * 0.35) * std::sin(6.0 * M_PI * n.freqHz * local);
                 mix += gain * attack * decay * wave;
             }
         }
-        const double clamped = std::clamp(mix, -0.95, 0.95);
+        const double clamped = std::clamp(mix, -0.96, 0.96);
         const qint16 sample = static_cast<qint16>(clamped * 32767.0);
         qToLittleEndian<qint16>(sample, reinterpret_cast<uchar *>(raw + i * 2));
     }
@@ -125,6 +125,15 @@ QByteArray buildWavForProfile(const QString &profile, double volume) {
     wav.append(pcm);
     return wav;
 }
+
+QString findAudioBinary() {
+    for (const char *name : {"pw-play", "paplay", "aplay", "ffplay", "mpv"}) {
+        const QString found = QStandardPaths::findExecutable(QLatin1String(name));
+        if (!found.isEmpty())
+            return found;
+    }
+    return {};
+}
 }  // namespace
 
 AlarmPlayer::AlarmPlayer(const QString &dataDir, const QString &playBinaryOverride)
@@ -133,10 +142,12 @@ AlarmPlayer::AlarmPlayer(const QString &dataDir, const QString &playBinaryOverri
     if (!playBinaryOverride.isEmpty()) {
         m_playBinary = playBinaryOverride;
     } else {
-        m_playBinary = QStandardPaths::findExecutable("pw-play");
-        if (m_playBinary.isEmpty())
-            m_playBinary = QStandardPaths::findExecutable("paplay");
+        m_playBinary = findAudioBinary();
     }
+}
+
+AlarmPlayer::~AlarmPlayer() {
+    stop();
 }
 
 QStringList AlarmPlayer::availableProfiles() {
@@ -156,18 +167,73 @@ void AlarmPlayer::setVolume(double volume) {
 }
 
 bool AlarmPlayer::ensureChimeFile(bool forceRegenerate) const {
-    if (!forceRegenerate && QFileInfo::exists(m_chimePath))
+    const bool stale = forceRegenerate
+                       || !QFileInfo::exists(m_chimePath)
+                       || QFileInfo(m_chimePath).size() < 4096
+                       || std::abs(m_cachedVolume - m_volume) > 0.01
+                       || m_cachedProfile != m_profile;
+    if (!stale)
         return true;
+
     QDir().mkpath(QFileInfo(m_chimePath).absolutePath());
     QSaveFile out(m_chimePath);
     if (!out.open(QIODevice::WriteOnly))
         return false;
     out.write(buildWavForProfile(m_profile, m_volume));
-    return out.commit();
+    if (!out.commit())
+        return false;
+
+    m_cachedVolume = m_volume;
+    m_cachedProfile = m_profile;
+    return true;
+}
+
+void AlarmPlayer::stop() const {
+    if (!m_activeProcess.isNull()) {
+        if (m_activeProcess->state() != QProcess::NotRunning) {
+            m_activeProcess->terminate();
+            m_activeProcess->waitForFinished(120);
+            if (!m_activeProcess.isNull() && m_activeProcess->state() != QProcess::NotRunning)
+                m_activeProcess->kill();
+        }
+        if (!m_activeProcess.isNull())
+            m_activeProcess->deleteLater();
+        m_activeProcess.clear();
+    }
 }
 
 bool AlarmPlayer::playChime() const {
     if (m_playBinary.isEmpty() || !ensureChimeFile(false))
         return false;
-    return QProcess::startDetached(m_playBinary, {m_chimePath});
+
+    stop();
+
+    const QString binName = QFileInfo(m_playBinary).fileName();
+    QStringList args;
+    if (binName == "ffplay")
+        args << "-nodisp" << "-autoexit" << "-loglevel" << "quiet" << m_chimePath;
+    else if (binName == "mpv")
+        args << "--no-video" << "--really-quiet" << m_chimePath;
+    else
+        args << m_chimePath;
+
+    // Allow unit-test fake binaries invoked in temporary harnesses without QCoreApplication event loops
+    if (binName != "pw-play" && binName != "paplay" && binName != "aplay" && binName != "ffplay" && binName != "mpv") {
+        return QProcess::startDetached(m_playBinary, args);
+    }
+
+    auto *proc = new QProcess();
+    QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                     proc, [this, proc](int, QProcess::ExitStatus) {
+                         if (m_activeProcess == proc)
+                             m_activeProcess = nullptr;
+                         proc->deleteLater();
+                     });
+    proc->start(m_playBinary, args);
+    if (!proc->waitForStarted(250)) {
+        proc->deleteLater();
+        return QProcess::startDetached(m_playBinary, args);
+    }
+    m_activeProcess = proc;
+    return true;
 }

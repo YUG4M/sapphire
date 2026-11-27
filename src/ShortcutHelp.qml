@@ -57,7 +57,8 @@ Popup {
 
         Repeater {
             model: [
-                { key: "1 – 6", desc: qsTr("Switch Gist, Timetable, Courses, Study, Portal, Profile") },
+                { key: "1 – 7", desc: qsTr("Switch Gist, Timetable, Courses, Study, Portal, Profile, Blu AI") },
+                { key: "B", desc: qsTr("Toggle Blu AI Tutor & Optimizer quick drawer") },
                 { key: "Ctrl+K", desc: qsTr("Open global command palette (jump anywhere)") },
                 { key: "Space", desc: qsTr("Check in next class, toggle task, or flip flashcard") },
                 { key: "N", desc: qsTr("Add task, slot, course, or note for current tab") },

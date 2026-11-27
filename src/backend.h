@@ -101,6 +101,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool aiBusy READ aiBusy NOTIFY busyChanged)
+    Q_PROPERTY(bool bluBusy READ bluBusy NOTIFY bluChanged)
+    Q_PROPERTY(QString bluStatusMood READ bluStatusMood NOTIFY bluChanged)
+    Q_PROPERTY(QString bluSummary READ bluSummary NOTIFY bluChanged)
+    Q_PROPERTY(QString bluLastOptimized READ bluLastOptimized NOTIFY bluChanged)
+    Q_PROPERTY(QString lmsAttendanceLastSynced READ lmsAttendanceLastSynced NOTIFY dataChanged)
+    Q_PROPERTY(QVariantList bluMessages READ bluMessages NOTIFY bluChanged)
+    Q_PROPERTY(QVariantList bluSchedulePlan READ bluSchedulePlan NOTIFY bluChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY feedbackChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY feedbackChanged)
 
@@ -224,6 +231,13 @@ public:
     bool canRedo() const { return !m_redoStack.isEmpty(); }
     bool busy() const { return m_busy; }
     bool aiBusy() const { return m_aiBusy; }
+    bool bluBusy() const { return m_bluBusy; }
+    QString bluStatusMood() const;
+    QString bluSummary() const { return m_bluSummary; }
+    QString bluLastOptimized() const { return m_bluLastOptimizedIso; }
+    QString lmsAttendanceLastSynced() const { return m_lmsAttendanceLastSyncedIso; }
+    QVariantList bluMessages() const { return m_bluMessages; }
+    QVariantList bluSchedulePlan() const { return m_bluSchedulePlan; }
     QString statusMessage() const { return m_statusMessage; }
     QString errorMessage() const { return m_errorMessage; }
 
@@ -316,9 +330,18 @@ public:
     Q_INVOKABLE int importSicsrEntries(const QVector<SicsrClient::MrbsEntry> &entries);
     Q_INVOKABLE int importSicsrCsv(const QString &csvText);
     Q_INVOKABLE int importMoodleScrapedJson(const QString &jsonStr);
+    Q_INVOKABLE int importMoodleAttendanceJson(const QString &jsonStr);
+    Q_INVOKABLE void requestMoodleAttendanceSync();
+    Q_INVOKABLE QString extractPdfSnippet(const QString &path, int maxChars = 1400) const;
     Q_INVOKABLE int importGmailScrapedJson(const QString &jsonStr);
     Q_INVOKABLE void summarizeMailWithAi();
     Q_INVOKABLE void testAiConnection();
+    Q_INVOKABLE void askBlu(const QString &question, const QString &courseId = {});
+    Q_INVOKABLE void summarizeCourseworkWithBlu(const QString &courseId = {});
+    Q_INVOKABLE void optimizeScheduleWithBlu();
+    Q_INVOKABLE bool applyBluScheduleBlock(int index);
+    Q_INVOKABLE int applyAllBluScheduleBlocks();
+    Q_INVOKABLE void clearBluChat();
     Q_INVOKABLE void clearWebCache();
     Q_INVOKABLE QString formatClockTime(const QString &hhmm) const;
     Q_INVOKABLE QString convertMailToTask(const QString &mailId);
@@ -360,6 +383,8 @@ signals:
     void alarmTakeoverRequested(bool active);
     void historyChanged();
     void busyChanged();
+    void bluChanged();
+    void moodleAttendanceSyncRequested();
     void feedbackChanged();
     void openPdfRequested(const QString &filePath, const QString &title, const QString &courseId);
     void openPortalRequested(const QString &url, const QString &portalKey);
@@ -379,6 +404,8 @@ private:
         int minAttendance = 75;
         double gradePercent = -1.0;
         QString moodleCourseUrl;
+        double lmsAttendancePercent = -1.0;
+        QString lmsSyncIso;
     };
 
     struct Slot {
@@ -490,6 +517,17 @@ private:
                              const QString &kind, bool playSound);
     void stopAlarmLoop();
     void applyHeuristicMailGist();
+    void postAiPrompt(const QString &systemPrompt,
+                      const QString &userPrompt,
+                      bool jsonMode,
+                      double temperature,
+                      int timeoutMs,
+                      std::function<void(const QString &text, const QString &error)> callback);
+    QJsonObject buildBluContextObject(const QString &courseIdFilter = {}) const;
+    void applyOfflineCourseworkSummary(const QString &courseIdFilter = {});
+    void applyOfflineScheduleOptimizer();
+    void sanitizeAiModel();
+    static QString extractAiErrorDetail(const QString &networkErr, const QByteArray &rawBody);
     QString effectiveAiApiKey() const;
     void setStatus(const QString &message);
     void setError(const QString &message);
@@ -600,6 +638,13 @@ private:
     QVector<QJsonObject> m_redoStack;
     bool m_busy = false;
     bool m_aiBusy = false;
+    bool m_bluBusy = false;
+    QString m_bluMood = "idle";
+    QString m_bluSummary;
+    QString m_bluLastOptimizedIso;
+    QString m_lmsAttendanceLastSyncedIso;
+    QVariantList m_bluMessages;
+    QVariantList m_bluSchedulePlan;
     QString m_statusMessage;
     QString m_errorMessage;
     QNetworkAccessManager m_network;

@@ -8,6 +8,8 @@ Item {
     property string activePortal: "moodle" // "moodle", "gmail", "classroom", "drive", "docs", "timetable"
     property bool webLoaded: false
     property bool popupOpen: false
+    property bool pendingAttendanceSync: false
+    readonly property string moodleAttendanceUrl: "https://lms.sicsr.ac.in/mod/attendance/view.php?mode=2&sesscourses=all&id=10139&view=5"
 
     function openService(key, overrideUrl) {
         activePortal = key;
@@ -15,6 +17,73 @@ Item {
         webLoaded = true;
         if (webView && target.length > 0)
             webView.url = target;
+    }
+
+    function syncAttendanceFromMoodle() {
+        var cur = webView ? webView.url.toString() : "";
+        if (webLoaded && cur.indexOf("mod/attendance/view.php") !== -1) {
+            extractMoodleAttendanceFromPage(false);
+        } else {
+            pendingAttendanceSync = true;
+            openService("moodle", moodleAttendanceUrl);
+        }
+    }
+
+    function isMoodleAttendanceUrl(u) {
+        return u.indexOf("mod/attendance/view.php") !== -1;
+    }
+
+    function extractMoodleAttendanceFromPage(silent) {
+        if (!webView || !root.webLoaded)
+            return;
+        var u = webView.url.toString();
+        if (u.indexOf("login") !== -1) {
+            if (!silent)
+                backend.importMoodleAttendanceJson(JSON.stringify({ needsLogin: true, rows: [] }));
+            return;
+        }
+        var js = "(function(){"
+            + "var rows=[];"
+            + "function txt(el){ return el ? (el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim() : ''; }"
+            + "var tables=document.querySelectorAll('table.generaltable, table.attlist, table');"
+            + "for(var t=0; t<tables.length; t++){"
+            + "  var tbl=tables[t];"
+            + "  var headers=[];"
+            + "  tbl.querySelectorAll('thead th, tr:first-child th').forEach(function(th){ headers.push(txt(th).toLowerCase()); });"
+            + "  var bodyRows=tbl.querySelectorAll('tbody tr');"
+            + "  if(!bodyRows || bodyRows.length===0) bodyRows=tbl.querySelectorAll('tr');"
+            + "  for(var i=0; i<bodyRows.length; i++){"
+            + "    var cells=bodyRows[i].querySelectorAll('td');"
+            + "    if(!cells || cells.length<2) continue;"
+            + "    var vals=[]; for(var c=0; c<cells.length; c++) vals.push(txt(cells[c]));"
+            + "    var courseText=''; var pct=-1; var attended=-1; var total=-1; var pts=''; var cUrl='';"
+            + "    var link=bodyRows[i].querySelector('a[href]');"
+            + "    if(link){ cUrl=link.href||''; }"
+            + "    for(var c=0; c<vals.length; c++){"
+            + "      var h=headers[c]||''; var v=vals[c];"
+            + "      if(c===0 || h.indexOf('course')!==-1 || h.indexOf('subject')!==-1 || h.indexOf('description')!==-1){"
+            + "        if(!courseText && v.length>2 && !/^[\\d.%\\/\\s]+$/.test(v)) courseText=v;"
+            + "      }"
+            + "      var ratio=v.match(/(\\d+)\\s*\\/\\s*(\\d+)/);"
+            + "      if(ratio && (h.indexOf('point')!==-1 || h.indexOf('session')!==-1 || h.indexOf('mark')!==-1 || attended<0)){"
+            + "        attended=parseFloat(ratio[1]); total=parseFloat(ratio[2]); pts=v;"
+            + "      }"
+            + "      var pm=v.match(/(\\d+(?:\\.\\d+)?)\\s*%/);"
+            + "      if(pm){ pct=parseFloat(pm[1]); }"
+            + "    }"
+            + "    if(!courseText && link) courseText=txt(link);"
+            + "    if(!courseText) continue;"
+            + "    if(courseText.toLowerCase()==='total' || courseText.toLowerCase()==='all courses') continue;"
+            + "    if(pct<0 && attended>=0 && total>0) pct=(100.0*attended/total);"
+            + "    if(pct<0 && total<=0) continue;"
+            + "    rows.push({courseName:courseText, attended:attended, total:total, percent:pct, pointsText:pts, courseUrl:cUrl});"
+            + "  }"
+            + "}"
+            + "return JSON.stringify({needsLogin:false, url:window.location.href, rows:rows});"
+            + "})()";
+        webView.runJavaScript(js, function(res) {
+            if (res) backend.importMoodleAttendanceJson(res);
+        });
     }
 
     function urlForKey(key) {
@@ -114,9 +183,15 @@ Item {
         interval: 2200
         repeat: false
         onTriggered: {
-            if (!backend.autoExtractPortal) return;
             var u = webView.url.toString();
+            if (root.pendingAttendanceSync) {
+                root.pendingAttendanceSync = false;
+                root.extractMoodleAttendanceFromPage(false);
+                return;
+            }
+            if (!backend.autoExtractPortal) return;
             if (root.isGmailInboxUrl(u)) root.extractGmailFromPage(true);
+            else if (root.isMoodleAttendanceUrl(u) && u.indexOf("login") === -1) root.extractMoodleAttendanceFromPage(true);
             else if (root.isMoodleUrl(u) && u.indexOf("login") === -1) root.syncMoodleFromPage();
         }
     }
@@ -205,6 +280,13 @@ Item {
                 }
 
                 AccentButton {
+                    visible: root.activePortal === "moodle" || root.isMoodleUrl(webView.url.toString())
+                    text: qsTr("Sync Attendance")
+                    implicitHeight: 32
+                    onClicked: root.syncAttendanceFromMoodle()
+                }
+
+                BrutalButton {
                     visible: root.activePortal === "moodle" || root.isMoodleUrl(webView.url.toString())
                     text: qsTr("Sync Moodle")
                     implicitHeight: 32

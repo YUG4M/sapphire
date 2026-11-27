@@ -21,6 +21,8 @@ Popup {
     signal openPdf(string path, string title, string courseId)
     signal openSettings()
     signal openQuickAdd(string mode)
+    signal openBluDrawer()
+    signal syncAttendance()
 
     onOpened: {
         queryField.text = "";
@@ -38,6 +40,9 @@ Popup {
             { kind: "TAB", label: qsTr("Go to Markdown Notes"), sub: "4", action: "studio:notes" },
             { kind: "TAB", label: qsTr("Go to College Portal"), sub: "5", action: "tab:4" },
             { kind: "TAB", label: qsTr("Go to Student & College Profile"), sub: "6", action: "tab:5" },
+            { kind: "TAB", label: qsTr("Go to Blu AI Teacher & Optimizer"), sub: "7", action: "tab:6" },
+            { kind: "ACTION", label: qsTr("Ask Blu AI Quick Drawer"), sub: "B", action: "blu-drawer" },
+            { kind: "ACTION", label: qsTr("Sync Official Moodle Attendance"), sub: "LMS", action: "sync-attendance" },
             { kind: "STUDIO", label: qsTr("Open PDF + Notes Side-by-Side"), sub: "SPLIT", action: "studio:split" },
             { kind: "STUDIO", label: qsTr("Review Markdown Flashcards"), sub: backend.dueFlashcardCount + " DUE", action: "studio:flashcards" },
             { kind: "STUDIO", label: qsTr("Open Focus Study Analytics"), sub: "STATS", action: "studio:analytics" },
@@ -104,6 +109,10 @@ Popup {
             backend.syncSicsrTimetable();
         } else if (act === "test-alarm") {
             backend.triggerTestAlarm();
+        } else if (act === "blu-drawer") {
+            openBluDrawer();
+        } else if (act === "sync-attendance") {
+            syncAttendance();
         } else if (act.indexOf("add:") === 0) {
             openQuickAdd(act.slice(4));
         } else if (act === "settings") {
