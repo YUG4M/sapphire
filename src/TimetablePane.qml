@@ -88,11 +88,20 @@ Item {
             }
         }
 
-        // Day Cards Matrix
-        RowLayout {
+        // Day Cards Matrix (Horizontally & vertically scrollable)
+        ScrollView {
+            id: matrixScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 10
+            contentHeight: availableHeight
+            contentWidth: Math.max(availableWidth, root.daysModel.length * 195)
+            clip: true
+            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded; height: 6 }
+
+            RowLayout {
+                width: matrixScroll.contentWidth
+                height: matrixScroll.availableHeight
+                spacing: 10
 
             Repeater {
                 model: root.daysModel
@@ -142,6 +151,7 @@ Item {
                             Layout.fillHeight: true
                             contentWidth: availableWidth
                             clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                             ColumnLayout {
                                 width: parent.width
@@ -203,9 +213,10 @@ Item {
                                             Text {
                                                 Layout.fillWidth: true
                                                 text: modelData.kindLabel + (modelData.room ? " · " + modelData.room : "")
-                                                color: win.inkMuted
+                                                color: win.inkSecondary
                                                 font.family: win.uiFont
                                                 font.pixelSize: 11
+                                                font.weight: Font.Medium
                                                 elide: Text.ElideRight
                                             }
                                         }
@@ -225,6 +236,7 @@ Item {
                         }
                     }
                 }
+            }
             }
         }
     }

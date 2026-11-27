@@ -401,39 +401,54 @@ Item {
                 }
             }
 
-            Rectangle {
-                anchors.centerIn: parent
+            ScrollView {
+                id: portalWelcomeScroll
+                anchors.fill: parent
                 visible: !root.webLoaded
-                width: Math.min(500, parent.width - 48)
-                height: portalCardCol.implicitHeight + 56
-                radius: 12
-                color: win.bgCard
-                border.width: 1
-                border.color: win.ruleColor
+                contentWidth: availableWidth
+                clip: true
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
-                ColumnLayout {
-                    id: portalCardCol
-                    anchors.centerIn: parent
-                    width: parent.width - 56
-                    spacing: 14
+                Item {
+                    width: portalWelcomeScroll.availableWidth
+                    height: Math.max(portalWelcomeScroll.height, portalCardRect.height + 48)
 
-                    Text { text: qsTr("College Portal"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 18; font.weight: Font.Bold }
-                    Text {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: win.inkSecondary
-                        font.family: win.uiFont
-                        font.pixelSize: 13
-                        lineHeight: 1.45
-                        text: qsTr("Sign in once with your college Google account. Session cookies stay saved across Moodle, Gmail, Classroom, Drive, and Docs.")
-                    }
-                    RowLayout {
-                        Layout.topMargin: 4
-                        spacing: 8
-                        AccentButton { text: qsTr("Moodle"); onClicked: root.openService("moodle") }
-                        BrutalButton { text: qsTr("Gmail"); onClicked: root.openService("gmail") }
-                        BrutalButton { text: qsTr("Classroom"); onClicked: root.openService("classroom") }
-                        BrutalButton { text: qsTr("Drive"); onClicked: root.openService("drive") }
+                    Rectangle {
+                        id: portalCardRect
+                        anchors.centerIn: parent
+                        width: Math.min(500, parent.width - 48)
+                        height: portalCardCol.implicitHeight + 56
+                        radius: 12
+                        color: win.bgCard
+                        border.width: 1
+                        border.color: win.ruleColor
+
+                        ColumnLayout {
+                            id: portalCardCol
+                            anchors.centerIn: parent
+                            width: parent.width - 56
+                            spacing: 14
+
+                            Text { text: qsTr("College Portal"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 18; font.weight: Font.Bold }
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: win.inkSecondary
+                                font.family: win.uiFont
+                                font.pixelSize: 13
+                                lineHeight: 1.45
+                                text: qsTr("Sign in once with your college Google account. Session cookies stay saved across Moodle, Gmail, Classroom, Drive, and Docs.")
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                spacing: 8
+                                AccentButton { text: qsTr("Moodle"); onClicked: root.openService("moodle") }
+                                BrutalButton { text: qsTr("Gmail"); onClicked: root.openService("gmail") }
+                                BrutalButton { text: qsTr("Classroom"); onClicked: root.openService("classroom") }
+                                BrutalButton { text: qsTr("Drive"); onClicked: root.openService("drive") }
+                            }
+                        }
                     }
                 }
             }

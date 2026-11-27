@@ -130,18 +130,33 @@ Item {
         }
     }
 
-    // Active Gist Dashboard (Calm, Legible, Minimal)
-    ColumnLayout {
+    // Active Gist Dashboard (Calm, Legible, Scrollable)
+    ScrollView {
+        id: todayScrollRoot
         anchors.fill: parent
-        anchors.margins: win.uiPad
         visible: !backend.isEmpty || backend.mailItems.length > 0
-        spacing: 16
+        contentWidth: availableWidth
+        clip: true
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
-        // Top 3 Spacious Metric Cards
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 88
-            spacing: 12
+        Item {
+            width: todayScrollRoot.availableWidth
+            height: Math.max(todayScrollRoot.height, dashboardCol.implicitHeight + win.uiPad * 2)
+
+            ColumnLayout {
+                id: dashboardCol
+                anchors.fill: parent
+                anchors.margins: win.uiPad
+                spacing: 14
+
+                // Top 3 Compact KPI Cards (strict height cap so Today/Mail never vanish)
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: false
+                    Layout.minimumHeight: 90
+                    Layout.preferredHeight: 96
+                    Layout.maximumHeight: 104
+                    spacing: 12
 
             // Card 1: Next Class
             Rectangle {
@@ -308,6 +323,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 320
             spacing: 14
 
             // =================================================================
@@ -377,6 +393,7 @@ Item {
                         Layout.fillHeight: true
                         contentWidth: availableWidth
                         clip: true
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                         ColumnLayout {
                             width: parent.width
@@ -512,6 +529,7 @@ Item {
                         Layout.fillHeight: true
                         contentWidth: availableWidth
                         clip: true
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                         ColumnLayout {
                             width: parent.width
@@ -730,6 +748,7 @@ Item {
                         Layout.fillHeight: true
                         contentWidth: availableWidth
                         clip: true
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                         ColumnLayout {
                             width: parent.width
@@ -852,6 +871,7 @@ Item {
                         Layout.fillHeight: true
                         contentWidth: availableWidth
                         clip: true
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                         ColumnLayout {
                             width: parent.width
@@ -952,6 +972,8 @@ Item {
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

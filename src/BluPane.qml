@@ -76,6 +76,13 @@ Item {
                 }
 
                 BrutalButton {
+                    text: qsTr("Caveman")
+                    active: backend.bluCavemanMode
+                    activeBorderColor: win.inkWarn
+                    activeTextColor: win.inkWarn
+                    onClicked: backend.bluCavemanMode = !backend.bluCavemanMode
+                }
+                BrutalButton {
                     text: qsTr("Sync Attendance")
                     onClicked: root.syncMoodleAttendance()
                 }
@@ -105,6 +112,7 @@ Item {
                 Layout.preferredWidth: 50
                 contentWidth: availableWidth
                 clip: true
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                 ColumnLayout {
                     width: parent.width
@@ -497,7 +505,7 @@ Item {
                                         qsTr("Quiz me from my notes"),
                                         qsTr("What should I study right now?"),
                                         qsTr("Explain active Doing syllabus topics"),
-                                        qsTr("Summarize my Gmail notices")
+                                        qsTr("Debug DevTools / uploaded code or screenshot")
                                     ]
                                     delegate: BrutalButton {
                                         required property string modelData
@@ -518,10 +526,12 @@ Item {
                             spacing: 12
                             clip: true
                             model: backend.bluMessages
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                             delegate: Rectangle {
                                 required property var modelData
                                 readonly property bool isUser: modelData.role === "user"
+                                readonly property var msgAttachments: modelData.attachments || []
                                 width: ListView.view.width
                                 implicitHeight: sMsgCol.implicitHeight + 22
                                 radius: 10
@@ -533,7 +543,7 @@ Item {
                                     id: sMsgCol
                                     anchors.fill: parent
                                     anchors.margins: 12
-                                    spacing: 4
+                                    spacing: 6
 
                                     RowLayout {
                                         Layout.fillWidth: true
@@ -553,6 +563,42 @@ Item {
                                         }
                                     }
 
+                                    Flow {
+                                        visible: msgAttachments.length > 0
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Repeater {
+                                            model: msgAttachments
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                width: attBubbleRow.implicitWidth + 14
+                                                height: modelData.isImage ? 48 : 28
+                                                radius: 6
+                                                color: win.bgElevated
+                                                border.width: 1
+                                                border.color: win.ruleStrong
+                                                RowLayout {
+                                                    id: attBubbleRow
+                                                    anchors.centerIn: parent
+                                                    spacing: 6
+                                                    Image {
+                                                        visible: modelData.isImage
+                                                        source: modelData.previewUrl || ""
+                                                        Layout.preferredWidth: 36
+                                                        Layout.preferredHeight: 36
+                                                        fillMode: Image.PreserveAspectCrop
+                                                    }
+                                                    Text {
+                                                        text: modelData.name || ""
+                                                        color: win.inkPrimary
+                                                        font.family: win.monoFont
+                                                        font.pixelSize: 11
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     Text {
                                         Layout.fillWidth: true
                                         text: modelData.text || ""
@@ -562,6 +608,107 @@ Item {
                                         font.family: win.uiFont
                                         font.pixelSize: 13
                                         lineHeight: 1.45
+                                    }
+                                }
+                            }
+                        }
+
+                        DropArea {
+                            id: studioDropArea
+                            anchors.fill: parent
+                            onDropped: function(drop) {
+                                if (drop.hasUrls) {
+                                    for (var i = 0; i < drop.urls.length; i++)
+                                        backend.addBluAttachment(drop.urls[i].toString());
+                                }
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                visible: studioDropArea.containsDrag
+                                radius: 10
+                                color: "#D9050506"
+                                border.width: 2
+                                border.color: win.activeAccent
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: qsTr("Drop images, PDFs, HAR, logs, or source files for Blu")
+                                    color: win.inkPrimary
+                                    font.family: win.uiFont
+                                    font.pixelSize: 14
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                        }
+                    }
+
+                    // Staged Attachments Strip
+                    Rectangle {
+                        visible: backend.bluAttachments.length > 0 || backend.bluLastContext7Lib.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: studioAttachFlow.implicitHeight + 14
+                        color: win.bgBase
+                        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.ruleColor }
+
+                        Flow {
+                            id: studioAttachFlow
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 6
+
+                            Rectangle {
+                                visible: backend.bluLastContext7Lib.length > 0
+                                height: 26
+                                width: c7PillTxt.implicitWidth + 16
+                                radius: 6
+                                color: win.bgElevated
+                                border.width: 1
+                                border.color: "#1F3447"
+                                Text {
+                                    id: c7PillTxt
+                                    anchors.centerIn: parent
+                                    text: "Context7: " + backend.bluLastContext7Lib
+                                    color: "#7DD3FC"
+                                    font.family: win.monoFont
+                                    font.pixelSize: 10
+                                }
+                            }
+
+                            Repeater {
+                                model: backend.bluAttachments
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    required property int index
+                                    height: modelData.isImage ? 36 : 26
+                                    width: stAttRow.implicitWidth + 14
+                                    radius: 6
+                                    color: win.bgElevated
+                                    border.width: 1
+                                    border.color: win.ruleStrong
+
+                                    RowLayout {
+                                        id: stAttRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Image {
+                                            visible: modelData.isImage
+                                            source: modelData.previewUrl || ""
+                                            Layout.preferredWidth: 26
+                                            Layout.preferredHeight: 26
+                                            fillMode: Image.PreserveAspectCrop
+                                        }
+                                        Text {
+                                            text: (modelData.name || "") + " (" + (modelData.sizeLabel || "") + ")"
+                                            color: win.inkPrimary
+                                            font.family: win.monoFont
+                                            font.pixelSize: 11
+                                        }
+                                        Text {
+                                            text: "×"
+                                            color: win.inkSecondary
+                                            font.pixelSize: 13
+                                            TapHandler { onTapped: backend.removeBluAttachment(index) }
+                                        }
                                     }
                                 }
                             }
@@ -581,14 +728,21 @@ Item {
                             anchors.fill: parent
                             anchors.leftMargin: 14
                             anchors.rightMargin: 14
-                            spacing: 10
+                            spacing: 8
+
+                            BrutalButton {
+                                text: qsTr("+ File")
+                                implicitHeight: 34
+                                enabled: !backend.bluBusy
+                                onClicked: backend.pickBluAttachment()
+                            }
 
                             BrutalField {
                                 id: studioInput
                                 Layout.fillWidth: true
-                                placeholderText: qsTr("Ask Blu to explain a concept, quiz you, or check your attendance...")
+                                placeholderText: qsTr("Ask Blu about courses, screenshots, DevTools bugs, or /docs <lib>...")
                                 onAccepted: {
-                                    if (text.trim().length > 0 && !backend.bluBusy) {
+                                    if ((text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy) {
                                         backend.askBlu(text.trim(), root.selectedCourseId);
                                         text = "";
                                     }
@@ -597,7 +751,7 @@ Item {
 
                             AccentButton {
                                 text: backend.bluBusy ? qsTr("Thinking...") : qsTr("Send")
-                                enabled: studioInput.text.trim().length > 0 && !backend.bluBusy
+                                enabled: (studioInput.text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy
                                 onClicked: {
                                     backend.askBlu(studioInput.text.trim(), root.selectedCourseId);
                                     studioInput.text = "";

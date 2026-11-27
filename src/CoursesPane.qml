@@ -102,6 +102,7 @@ Item {
                     clip: true
                     spacing: 0
                     model: backend.courses
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                     delegate: Item {
                         required property var modelData
@@ -374,6 +375,7 @@ Item {
                             Layout.fillHeight: true
                             contentWidth: availableWidth
                             clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
                             ColumnLayout {
                                 width: parent.width
                                 spacing: 0
@@ -444,6 +446,7 @@ Item {
                             Layout.fillHeight: true
                             contentWidth: availableWidth
                             clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
                             ColumnLayout {
                                 width: parent.width
                                 spacing: 0
@@ -497,6 +500,7 @@ Item {
                             Layout.fillHeight: true
                             contentWidth: availableWidth
                             clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
                             ColumnLayout {
                                 width: parent.width
                                 spacing: 0

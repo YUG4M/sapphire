@@ -23,6 +23,8 @@
         <file alias="PortalSettingsModal.qml">PortalSettingsModal.qml</file>
         <file alias="ShortcutHelp.qml">ShortcutHelp.qml</file>
         <file alias="skill.md">skill.md</file>
+        <file alias="skills/caveman.md">skills/caveman.md</file>
+        <file alias="skills/devtools.md">skills/devtools.md</file>
         <file alias="sapphire.png">sapphire.png</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>

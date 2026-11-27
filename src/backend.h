@@ -71,6 +71,8 @@ class Backend : public QObject {
     Q_PROPERTY(int focusBreakMinutes READ focusBreakMinutes WRITE setFocusBreakMinutes NOTIFY settingsChanged)
     Q_PROPERTY(QString moodleAttendanceUrl READ moodleAttendanceUrl WRITE setMoodleAttendanceUrl NOTIFY settingsChanged)
     Q_PROPERTY(QString bluPersonality READ bluPersonality WRITE setBluPersonality NOTIFY settingsChanged)
+    Q_PROPERTY(bool bluCavemanMode READ bluCavemanMode WRITE setBluCavemanMode NOTIFY settingsChanged)
+    Q_PROPERTY(bool bluContext7Enabled READ bluContext7Enabled WRITE setBluContext7Enabled NOTIFY settingsChanged)
     Q_PROPERTY(double aiTemperature READ aiTemperature WRITE setAiTemperature NOTIFY settingsChanged)
     Q_PROPERTY(int bluMaxPdfPages READ bluMaxPdfPages WRITE setBluMaxPdfPages NOTIFY settingsChanged)
     Q_PROPERTY(int defaultSnoozeMinutes READ defaultSnoozeMinutes WRITE setDefaultSnoozeMinutes NOTIFY settingsChanged)
@@ -117,6 +119,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString bluLastOptimized READ bluLastOptimized NOTIFY bluChanged)
     Q_PROPERTY(QString lmsAttendanceLastSynced READ lmsAttendanceLastSynced NOTIFY dataChanged)
     Q_PROPERTY(QVariantList bluMessages READ bluMessages NOTIFY bluChanged)
+    Q_PROPERTY(QVariantList bluAttachments READ bluAttachments NOTIFY bluChanged)
+    Q_PROPERTY(QString bluLastContext7Lib READ bluLastContext7Lib NOTIFY bluChanged)
     Q_PROPERTY(QVariantList bluSchedulePlan READ bluSchedulePlan NOTIFY bluChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY feedbackChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY feedbackChanged)
@@ -218,6 +222,10 @@ public:
     void setMoodleAttendanceUrl(const QString &url);
     QString bluPersonality() const { return m_bluPersonality; }
     void setBluPersonality(const QString &tone);
+    bool bluCavemanMode() const { return m_bluCavemanMode; }
+    void setBluCavemanMode(bool on);
+    bool bluContext7Enabled() const { return m_bluContext7Enabled; }
+    void setBluContext7Enabled(bool on);
     double aiTemperature() const { return m_aiTemperature; }
     void setAiTemperature(double temp);
     int bluMaxPdfPages() const { return m_bluMaxPdfPages; }
@@ -267,6 +275,8 @@ public:
     QString bluLastOptimized() const { return m_bluLastOptimizedIso; }
     QString lmsAttendanceLastSynced() const { return m_lmsAttendanceLastSyncedIso; }
     QVariantList bluMessages() const { return m_bluMessages; }
+    QVariantList bluAttachments() const { return m_bluAttachments; }
+    QString bluLastContext7Lib() const { return m_bluLastContext7Lib; }
     QVariantList bluSchedulePlan() const { return m_bluSchedulePlan; }
     QString statusMessage() const { return m_statusMessage; }
     QString errorMessage() const { return m_errorMessage; }
@@ -367,6 +377,11 @@ public:
     Q_INVOKABLE void summarizeMailWithAi();
     Q_INVOKABLE void testAiConnection();
     Q_INVOKABLE void askBlu(const QString &question, const QString &courseId = {});
+    Q_INVOKABLE void pickBluAttachment();
+    Q_INVOKABLE bool addBluAttachment(const QString &pathOrUrl);
+    Q_INVOKABLE bool removeBluAttachment(int index);
+    Q_INVOKABLE void clearBluAttachments();
+    Q_INVOKABLE void fetchContext7Docs(const QString &libraryName, const QString &query = {});
     Q_INVOKABLE void summarizeCourseworkWithBlu(const QString &courseId = {});
     Q_INVOKABLE void optimizeScheduleWithBlu();
     Q_INVOKABLE bool applyBluScheduleBlock(int index);
@@ -552,7 +567,12 @@ private:
                       bool jsonMode,
                       double temperature,
                       int timeoutMs,
-                      std::function<void(const QString &text, const QString &error)> callback);
+                      std::function<void(const QString &text, const QString &error)> callback,
+                      const QVariantList &imageParts = {});
+    void finishAskBlu(const QString &question,
+                      const QString &courseId,
+                      const QString &context7Snippet,
+                      const QVariantList &attachmentsSnapshot);
     QJsonObject buildBluContextObject(const QString &courseIdFilter = {}) const;
     void applyOfflineCourseworkSummary(const QString &courseIdFilter = {});
     void applyOfflineScheduleOptimizer();
@@ -626,6 +646,8 @@ private:
     int m_focusBreakMinutes = 5;
     QString m_moodleAttendanceUrl = "https://lms.sicsr.ac.in/mod/attendance/view.php?mode=2&sesscourses=all&id=10139&view=5";
     QString m_bluPersonality = "coach";
+    bool m_bluCavemanMode = false;
+    bool m_bluContext7Enabled = true;
     double m_aiTemperature = 0.3;
     int m_bluMaxPdfPages = 6;
     int m_defaultSnoozeMinutes = 5;
@@ -684,6 +706,9 @@ private:
     QString m_bluLastOptimizedIso;
     QString m_lmsAttendanceLastSyncedIso;
     QVariantList m_bluMessages;
+    QVariantList m_bluAttachments;
+    QString m_bluLastContext7Lib;
+    QString m_bluContext7Snippet;
     QVariantList m_bluSchedulePlan;
     QString m_statusMessage;
     QString m_errorMessage;

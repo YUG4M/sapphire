@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
+#include <QMimeDatabase>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPdfDocument>
@@ -18,6 +19,7 @@
 #include <QStandardPaths>
 #include <QTime>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -619,6 +621,22 @@ void Backend::setBluPersonality(const QString &tone) {
     emit settingsChanged();
 }
 
+void Backend::setBluCavemanMode(bool on) {
+    if (m_bluCavemanMode == on)
+        return;
+    m_bluCavemanMode = on;
+    saveToDisk();
+    emit settingsChanged();
+}
+
+void Backend::setBluContext7Enabled(bool on) {
+    if (m_bluContext7Enabled == on)
+        return;
+    m_bluContext7Enabled = on;
+    saveToDisk();
+    emit settingsChanged();
+}
+
 void Backend::setAiTemperature(double temp) {
     const double t = std::clamp(temp, 0.0, 0.9);
     if (std::abs(m_aiTemperature - t) < 0.01)
@@ -747,6 +765,8 @@ QJsonObject Backend::exportSnapshot() const {
     settings["focusBreakMinutes"] = m_focusBreakMinutes;
     settings["moodleAttendanceUrl"] = m_moodleAttendanceUrl;
     settings["bluPersonality"] = m_bluPersonality;
+    settings["bluCavemanMode"] = m_bluCavemanMode;
+    settings["bluContext7Enabled"] = m_bluContext7Enabled;
     settings["aiTemperature"] = m_aiTemperature;
     settings["bluMaxPdfPages"] = m_bluMaxPdfPages;
     settings["defaultSnoozeMinutes"] = m_defaultSnoozeMinutes;
@@ -996,6 +1016,8 @@ void Backend::restoreSnapshot(const QJsonObject &root) {
                 m_moodleAttendanceUrl = u;
         }
         m_bluPersonality = settings.value("bluPersonality").toString("coach");
+        m_bluCavemanMode = settings.value("bluCavemanMode").toBool(false);
+        m_bluContext7Enabled = settings.value("bluContext7Enabled").toBool(true);
         m_aiTemperature = std::clamp(settings.value("aiTemperature").toDouble(0.3), 0.0, 0.9);
         m_bluMaxPdfPages = std::clamp(settings.value("bluMaxPdfPages").toInt(6), 2, 12);
         const int snz = settings.value("defaultSnoozeMinutes").toInt(5);
@@ -3318,7 +3340,8 @@ void Backend::postAiPrompt(const QString &systemPrompt,
                            bool jsonMode,
                            double temperature,
                            int timeoutMs,
-                           std::function<void(const QString &text, const QString &error)> callback) {
+                           std::function<void(const QString &text, const QString &error)> callback,
+                           const QVariantList &imageParts) {
     sanitizeAiModel();
     const QString apiKey = effectiveAiApiKey();
     const bool customLocal = !m_aiEndpoint.isEmpty();
@@ -3338,7 +3361,26 @@ void Backend::postAiPrompt(const QString &systemPrompt,
             req.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
 
         QJsonObject sysMsg{{"role", "system"}, {"content", systemPrompt}};
-        QJsonObject usrMsg{{"role", "user"}, {"content", userPrompt}};
+        QJsonObject usrMsg;
+        usrMsg["role"] = "user";
+        if (imageParts.isEmpty()) {
+            usrMsg["content"] = userPrompt;
+        } else {
+            QJsonArray contentArr;
+            contentArr.append(QJsonObject{{"type", "text"}, {"text", userPrompt}});
+            for (const auto &v : imageParts) {
+                const QVariantMap img = v.toMap();
+                const QString mime = img.value("mimeType", QStringLiteral("image/png")).toString();
+                const QString b64 = img.value("base64").toString();
+                if (!b64.isEmpty()) {
+                    contentArr.append(QJsonObject{
+                        {"type", "image_url"},
+                        {"image_url", QJsonObject{{"url", QStringLiteral("data:%1;base64,%2").arg(mime, b64)}}}
+                    });
+                }
+            }
+            usrMsg["content"] = contentArr;
+        }
         QJsonObject body;
         body["model"] = m_aiModel.isEmpty() ? QStringLiteral("gpt-4o-mini") : m_aiModel;
         body["temperature"] = temperature;
@@ -3359,8 +3401,19 @@ void Backend::postAiPrompt(const QString &systemPrompt,
 
         QJsonObject sysPart{{"text", systemPrompt}};
         QJsonObject sysInst{{"parts", QJsonArray{sysPart}}};
-        QJsonObject part{{"text", userPrompt}};
-        QJsonObject content{{"parts", QJsonArray{part}}};
+        QJsonArray parts;
+        for (const auto &v : imageParts) {
+            const QVariantMap img = v.toMap();
+            const QString mime = img.value("mimeType", QStringLiteral("image/png")).toString();
+            const QString b64 = img.value("base64").toString();
+            if (!b64.isEmpty()) {
+                parts.append(QJsonObject{
+                    {"inlineData", QJsonObject{{"mimeType", mime}, {"data", b64}}}
+                });
+            }
+        }
+        parts.append(QJsonObject{{"text", userPrompt}});
+        QJsonObject content{{"parts", parts}};
         QJsonObject genCfg{{"temperature", temperature}};
         if (jsonMode)
             genCfg["responseMimeType"] = "application/json";
@@ -3892,23 +3945,224 @@ void Backend::applyOfflineScheduleOptimizer() {
     saveToDisk();
 }
 
-void Backend::askBlu(const QString &question, const QString &courseId) {
-    const QString q = question.trimmed();
-    if (q.isEmpty() || m_bluBusy)
+namespace {
+
+QString loadSkillResource(const QString &qrcPath) {
+    QFile f(qrcPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    return QString::fromUtf8(f.readAll()).trimmed();
+}
+
+QString formatByteSize(qint64 bytes) {
+    if (bytes < 1024)
+        return QString::number(bytes) + " B";
+    if (bytes < 1024 * 1024)
+        return QString::number(bytes / 1024.0, 'f', 1) + " KB";
+    return QString::number(bytes / (1024.0 * 1024.0), 'f', 1) + " MB";
+}
+
+QString detectContext7Library(const QString &question) {
+    static const QList<QPair<QString, QString>> kKnownLibs = {
+        {"next.js", "next.js"}, {"nextjs", "next.js"}, {"react", "react"}, {"vue", "vue"},
+        {"tailwind", "tailwindcss"}, {"prisma", "prisma"}, {"supabase", "supabase"},
+        {"qt6", "qt"}, {"qt quick", "qt"}, {"qml", "qt"}, {"express", "express"},
+        {"fastapi", "fastapi"}, {"django", "django"}, {"vite", "vite"},
+        {"typescript", "typescript"}, {"postgres", "postgresql"}, {"chrome devtools", "chrome-devtools"},
+        {"playwright", "playwright"}, {"puppeteer", "puppeteer"}
+    };
+    const QString low = question.toLower();
+    if (low.startsWith("/docs ")) {
+        const QString rest = question.mid(6).trimmed();
+        return rest.section(' ', 0, 0).trimmed();
+    }
+    for (const auto &pair : kKnownLibs) {
+        if (low.contains(pair.first))
+            return pair.second;
+    }
+    return {};
+}
+
+} // namespace
+
+void Backend::pickBluAttachment() {
+    if (!m_picker) {
+        setError(tr("File picker is unavailable."));
         return;
+    }
+    m_picker->openFile(
+        tr("Attach Image, PDF, Code, HAR, or Log for Blu"),
+        tr("Images, PDF & Text (*.png *.jpg *.jpeg *.webp *.gif *.pdf *.txt *.md *.log *.json *.har *.csv *.py *.js *.ts *.tsx *.jsx *.html *.css *.cpp *.h *.qml *.sql *.yaml *.yml)"),
+        QStringLiteral("*.png *.jpg *.jpeg *.webp *.gif *.pdf *.txt *.md *.log *.json *.har *.csv *.py *.js *.ts *.tsx *.jsx *.html *.css *.cpp *.h *.qml *.sql *.yaml *.yml"),
+        [this](const QString &path, const QString &err) {
+            if (!err.isEmpty()) {
+                setError(err);
+                return;
+            }
+            if (!path.isEmpty())
+                addBluAttachment(path);
+        });
+}
+
+bool Backend::addBluAttachment(const QString &pathOrUrl) {
+    QString localPath = pathOrUrl.trimmed();
+    if (localPath.isEmpty())
+        return false;
+    if (localPath.startsWith("file://"))
+        localPath = QUrl(localPath).toLocalFile();
+
+    QFileInfo info(localPath);
+    if (!info.exists() || !info.isFile()) {
+        setError(tr("Attachment not found: %1").arg(localPath));
+        return false;
+    }
+    if (info.size() > 8 * 1024 * 1024) {
+        setError(tr("File exceeds 8 MB limit: %1").arg(info.fileName()));
+        return false;
+    }
+    const QString absPath = info.absoluteFilePath();
+    for (const auto &v : m_bluAttachments) {
+        if (v.toMap().value("path").toString() == absPath)
+            return true;
+    }
+    while (m_bluAttachments.size() >= 6)
+        m_bluAttachments.removeFirst();
+
+    const QMimeDatabase db;
+    const QString mime = db.mimeTypeForFile(info).name();
+    const QString ext = info.suffix().toLower();
+    const bool isImage = mime.startsWith("image/") || ext == "png" || ext == "jpg"
+                         || ext == "jpeg" || ext == "webp" || ext == "gif";
+    const bool isPdf = (ext == "pdf" || mime == "application/pdf");
+
+    QVariantMap item;
+    item["path"] = absPath;
+    item["name"] = info.fileName();
+    item["mimeType"] = mime.isEmpty() ? QStringLiteral("application/octet-stream") : mime;
+    item["isImage"] = isImage;
+    item["isPdf"] = isPdf;
+    item["previewUrl"] = isImage ? QUrl::fromLocalFile(absPath).toString() : QString();
+    item["sizeLabel"] = formatByteSize(info.size());
+
+    m_bluAttachments.append(item);
+    emit bluChanged();
+    setStatus(tr("Attached %1 to Blu composer.").arg(info.fileName()));
+    return true;
+}
+
+bool Backend::removeBluAttachment(int index) {
+    if (index < 0 || index >= m_bluAttachments.size())
+        return false;
+    m_bluAttachments.removeAt(index);
+    emit bluChanged();
+    return true;
+}
+
+void Backend::clearBluAttachments() {
+    if (m_bluAttachments.isEmpty())
+        return;
+    m_bluAttachments.clear();
+    emit bluChanged();
+}
+
+void Backend::fetchContext7Docs(const QString &libraryName, const QString &query) {
+    const QString lib = libraryName.trimmed();
+    if (lib.isEmpty())
+        return;
+    const QString q = query.trimmed().isEmpty() ? lib : query.trimmed();
+
+    QUrl searchUrl(QStringLiteral("https://context7.com/api/v2/libs/search"));
+    QUrlQuery sq;
+    sq.addQueryItem(QStringLiteral("libraryName"), lib);
+    sq.addQueryItem(QStringLiteral("query"), q);
+    searchUrl.setQuery(sq);
+
+    QNetworkRequest req(searchUrl);
+    req.setTransferTimeout(5000);
+    setStatus(tr("Searching Context7 docs for %1...").arg(lib));
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, lib, q] {
+        const QByteArray raw = reply->readAll();
+        const auto err = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+        if (err != QNetworkReply::NoError) {
+            setError(tr("Context7 search failed: %1").arg(errStr));
+            return;
+        }
+        const QJsonArray results = QJsonDocument::fromJson(raw).object().value("results").toArray();
+        if (results.isEmpty()) {
+            setStatus(tr("No Context7 library matched \"%1\".").arg(lib));
+            return;
+        }
+        const QString libId = results.first().toObject().value("id").toString();
+        if (libId.isEmpty())
+            return;
+
+        QUrl ctxUrl(QStringLiteral("https://context7.com/api/v2/context"));
+        QUrlQuery cq;
+        cq.addQueryItem(QStringLiteral("libraryId"), libId);
+        cq.addQueryItem(QStringLiteral("query"), q);
+        cq.addQueryItem(QStringLiteral("type"), QStringLiteral("txt"));
+        ctxUrl.setQuery(cq);
+
+        QNetworkRequest ctxReq(ctxUrl);
+        ctxReq.setTransferTimeout(6000);
+        QNetworkReply *ctxReply = m_network.get(ctxReq);
+        connect(ctxReply, &QNetworkReply::finished, this, [this, ctxReply, libId, lib] {
+            const QByteArray docRaw = ctxReply->readAll();
+            const auto docErr = ctxReply->error();
+            ctxReply->deleteLater();
+            if (docErr != QNetworkReply::NoError)
+                return;
+            m_bluLastContext7Lib = libId;
+            m_bluContext7Snippet = QString::fromUtf8(docRaw).trimmed().left(2600);
+            emit bluChanged();
+            setStatus(tr("Context7 loaded docs for %1 (%2).").arg(lib, libId));
+        });
+    });
+}
+
+void Backend::askBlu(const QString &question, const QString &courseId) {
+    QString q = question.trimmed();
+    if ((q.isEmpty() && m_bluAttachments.isEmpty()) || m_bluBusy)
+        return;
+    if (q.isEmpty())
+        q = tr("Analyze the attached file(s)/image(s) and explain any issues or key takeaways.");
+
+    const QVariantList attachmentsSnapshot = m_bluAttachments;
+    QVariantList msgAttachments;
+    for (const auto &v : attachmentsSnapshot) {
+        const QVariantMap a = v.toMap();
+        msgAttachments.append(QVariantMap{
+            {"name", a.value("name")},
+            {"isImage", a.value("isImage")},
+            {"previewUrl", a.value("previewUrl")},
+            {"sizeLabel", a.value("sizeLabel")}
+        });
+    }
 
     const QString tLabel = now().toString("HH:mm");
-    m_bluMessages.append(QVariantMap{{"role", "user"}, {"text", q}, {"time", tLabel}, {"isError", false}});
+    m_bluMessages.append(QVariantMap{
+        {"role", "user"},
+        {"text", q},
+        {"time", tLabel},
+        {"isError", false},
+        {"attachments", msgAttachments}
+    });
     while (m_bluMessages.size() > 30)
         m_bluMessages.removeFirst();
+    m_bluAttachments.clear();
     emit bluChanged();
 
-    const QJsonObject ctx = buildBluContextObject(courseId);
     if (effectiveAiApiKey().isEmpty() && m_aiEndpoint.isEmpty()) {
         applyOfflineCourseworkSummary(courseId);
+        QString extra;
+        if (!attachmentsSnapshot.isEmpty())
+            extra = tr("\n\nAttached files queued: %1 (add an AI key in Settings to inspect images/files live).").arg(attachmentsSnapshot.size());
         m_bluMessages.append(QVariantMap{
             {"role", "blu"},
-            {"text", tr("Add a Gemini or OpenAI API key in **Settings -> AI Mail Gist** for live tutoring answers.\n\nMeanwhile, here is your live coursework snapshot:\n\n%1").arg(m_bluSummary)},
+            {"text", tr("Add a Gemini or OpenAI API key in **Settings -> AI Mail Gist** for live tutoring & multimodal vision answers.\n\nMeanwhile, here is your live coursework snapshot:\n\n%1%2").arg(m_bluSummary, extra)},
             {"time", now().toString("HH:mm")},
             {"isError", false}
         });
@@ -3916,6 +4170,68 @@ void Backend::askBlu(const QString &question, const QString &courseId) {
         saveToDisk();
         return;
     }
+
+    m_bluBusy = true;
+    emit bluChanged();
+
+    const QString autoLib = m_bluContext7Enabled ? detectContext7Library(q) : QString();
+    if (!autoLib.isEmpty() && (m_bluLastContext7Lib.isEmpty() || !m_bluLastContext7Lib.contains(autoLib, Qt::CaseInsensitive))) {
+        QUrl searchUrl(QStringLiteral("https://context7.com/api/v2/libs/search"));
+        QUrlQuery sq;
+        sq.addQueryItem(QStringLiteral("libraryName"), autoLib);
+        sq.addQueryItem(QStringLiteral("query"), q.left(180));
+        searchUrl.setQuery(sq);
+        QNetworkRequest req(searchUrl);
+        req.setTransferTimeout(2800);
+        QNetworkReply *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, q, courseId, attachmentsSnapshot] {
+            const QByteArray raw = reply->readAll();
+            const bool ok = (reply->error() == QNetworkReply::NoError);
+            reply->deleteLater();
+            if (!ok) {
+                finishAskBlu(q, courseId, m_bluContext7Snippet, attachmentsSnapshot);
+                return;
+            }
+            const QJsonArray results = QJsonDocument::fromJson(raw).object().value("results").toArray();
+            const QString libId = results.isEmpty() ? QString() : results.first().toObject().value("id").toString();
+            if (libId.isEmpty()) {
+                finishAskBlu(q, courseId, m_bluContext7Snippet, attachmentsSnapshot);
+                return;
+            }
+            QUrl ctxUrl(QStringLiteral("https://context7.com/api/v2/context"));
+            QUrlQuery cq;
+            cq.addQueryItem(QStringLiteral("libraryId"), libId);
+            cq.addQueryItem(QStringLiteral("query"), q.left(180));
+            cq.addQueryItem(QStringLiteral("type"), QStringLiteral("txt"));
+            ctxUrl.setQuery(cq);
+            QNetworkRequest ctxReq(ctxUrl);
+            ctxReq.setTransferTimeout(3200);
+            QNetworkReply *ctxReply = m_network.get(ctxReq);
+            connect(ctxReply, &QNetworkReply::finished, this, [this, ctxReply, libId, q, courseId, attachmentsSnapshot] {
+                QString snippet = m_bluContext7Snippet;
+                if (ctxReply->error() == QNetworkReply::NoError) {
+                    const QString txt = QString::fromUtf8(ctxReply->readAll()).trimmed().left(2600);
+                    if (!txt.isEmpty()) {
+                        m_bluLastContext7Lib = libId;
+                        m_bluContext7Snippet = txt;
+                        snippet = txt;
+                    }
+                }
+                ctxReply->deleteLater();
+                finishAskBlu(q, courseId, snippet, attachmentsSnapshot);
+            });
+        });
+        return;
+    }
+
+    finishAskBlu(q, courseId, m_bluContext7Snippet, attachmentsSnapshot);
+}
+
+void Backend::finishAskBlu(const QString &q,
+                           const QString &courseId,
+                           const QString &context7Snippet,
+                           const QVariantList &attachmentsSnapshot) {
+    const QJsonObject ctx = buildBluContextObject(courseId);
 
     QJsonArray history;
     const int startIdx = std::max(0, static_cast<int>(m_bluMessages.size()) - 7);
@@ -3925,24 +4241,62 @@ void Backend::askBlu(const QString &question, const QString &courseId) {
             history.append(QJsonObject{{"role", m.value("role").toString()}, {"text", m.value("text").toString().left(400)}});
     }
 
+    QVariantList imageParts;
+    QStringList fileTexts;
+    for (const auto &v : attachmentsSnapshot) {
+        const QVariantMap a = v.toMap();
+        const QString path = a.value("path").toString();
+        const QString name = a.value("name").toString();
+        if (a.value("isImage").toBool()) {
+            QFile f(path);
+            if (f.open(QIODevice::ReadOnly)) {
+                const QByteArray bytes = f.read(6 * 1024 * 1024);
+                imageParts.append(QVariantMap{
+                    {"mimeType", a.value("mimeType", QStringLiteral("image/png")).toString()},
+                    {"base64", QString::fromLatin1(bytes.toBase64())}
+                });
+                fileTexts.append(QStringLiteral("[Attached Image: %1 (%2)]").arg(name, a.value("sizeLabel").toString()));
+            }
+        } else if (a.value("isPdf").toBool()) {
+            const QString pdfTxt = extractPdfSnippet(path, 3500);
+            fileTexts.append(QStringLiteral("--- Attached PDF: %1 ---\n%2").arg(name, pdfTxt.isEmpty() ? tr("(No selectable text extracted)") : pdfTxt));
+        } else {
+            QFile f(path);
+            if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QString body = QString::fromUtf8(f.read(32768)).left(6000);
+                fileTexts.append(QStringLiteral("--- Attached File: %1 ---\n%2").arg(name, body));
+            }
+        }
+    }
+
     const QString toneNote = (m_bluPersonality == "socratic")
                                  ? QStringLiteral("Guide with sharp clarifying questions and concise steps rather than dumping full solutions immediately.")
                                  : ((m_bluPersonality == "strict")
                                         ? QStringLiteral("Be a strict exam-focused mentor: terse, direct, zero fluff, call out attendance and deadline risks bluntly.")
                                         : QStringLiteral("Be a supportive, crystal-clear coach with actionable study steps and structured Markdown bullets."));
-    const QString sysPrompt = QStringLiteral(
+    const QString cavemanSkill = m_bluCavemanMode ? loadSkillResource(QStringLiteral(":/skills/caveman.md")) : QString();
+    const QString devtoolsSkill = loadSkillResource(QStringLiteral(":/skills/devtools.md"));
+
+    QString sysPrompt = QStringLiteral(
         "You are Blu, the AI teacher and mascot inside Sapphire for a SICSR university student. %1 "
         "You have live access to their official Moodle attendance (including exact attended/total and skip margin), "
-        "SICSR timetable, syllabus units, Markdown notes, attached PDF extracts, pending deadlines, and Gmail notices. "
+        "SICSR timetable, syllabus units, Markdown notes, attached PDF extracts, uploaded images/code/HAR/logs, pending deadlines, and Gmail notices. "
         "Cite exact course codes and numbers. Never invent nonexistent courses or attendance numbers.").arg(toneNote);
-    const QString userPrompt = QStringLiteral("Context JSON:\n%1\n\nRecent conversation:\n%2\n\nStudent question: %3")
-                                   .arg(QString::fromUtf8(QJsonDocument(ctx).toJson(QJsonDocument::Compact)),
-                                        QString::fromUtf8(QJsonDocument(history).toJson(QJsonDocument::Compact)),
-                                        q);
+    if (!devtoolsSkill.isEmpty())
+        sysPrompt += QStringLiteral("\n\n%1").arg(devtoolsSkill);
+    if (!cavemanSkill.isEmpty())
+        sysPrompt += QStringLiteral("\n\nCRITICAL OUTPUT STYLE (Caveman Mode Active):\n%1").arg(cavemanSkill);
 
-    m_bluBusy = true;
-    emit bluChanged();
-    postAiPrompt(sysPrompt, userPrompt, false, m_aiTemperature, 30000,
+    QString userPrompt = QStringLiteral("Context JSON:\n%1\n\nRecent conversation:\n%2\n\nStudent question: %3")
+                             .arg(QString::fromUtf8(QJsonDocument(ctx).toJson(QJsonDocument::Compact)),
+                                  QString::fromUtf8(QJsonDocument(history).toJson(QJsonDocument::Compact)),
+                                  q);
+    if (!fileTexts.isEmpty())
+        userPrompt += QStringLiteral("\n\nAttached User Files:\n%1").arg(fileTexts.join("\n\n"));
+    if (!context7Snippet.isEmpty())
+        userPrompt += QStringLiteral("\n\nLive Context7 Documentation (%1):\n%2").arg(m_bluLastContext7Lib, context7Snippet);
+
+    postAiPrompt(sysPrompt, userPrompt, false, m_aiTemperature, 35000,
                  [this](const QString &textOut, const QString &err) {
                      m_bluBusy = false;
                      if (!err.isEmpty()) {
@@ -3963,7 +4317,8 @@ void Backend::askBlu(const QString &question, const QString &courseId) {
                      }
                      emit bluChanged();
                      saveToDisk();
-                 });
+                 },
+                 imageParts);
 }
 
 void Backend::summarizeCourseworkWithBlu(const QString &courseId) {

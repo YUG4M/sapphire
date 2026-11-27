@@ -77,6 +77,7 @@ Item {
                 Layout.preferredWidth: 44
                 contentWidth: availableWidth
                 clip: true
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                 ColumnLayout {
                     width: parent.width
@@ -257,6 +258,7 @@ Item {
                 Layout.preferredWidth: 56
                 contentWidth: availableWidth
                 clip: true
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                 ColumnLayout {
                     width: parent.width

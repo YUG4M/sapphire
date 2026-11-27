@@ -31,7 +31,9 @@ Item {
             }
             Item { Layout.fillWidth: true }
             Text {
-                text: Math.round(slider.value) + root.suffix
+                text: (slider.stepSize > 0 && slider.stepSize < 1
+                       ? Number(slider.value).toFixed(1)
+                       : Math.round(slider.value)) + root.suffix
                 color: win.inkPrimary
                 font.family: win.monoFont
                 font.pixelSize: 12
@@ -54,7 +56,7 @@ Item {
                 width: slider.availableWidth
                 height: 4
                 radius: 2
-                color: win.ruleColor
+                color: win.ruleStrong
 
                 Rectangle {
                     width: slider.visualPosition * parent.width

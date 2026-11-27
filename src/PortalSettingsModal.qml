@@ -36,6 +36,8 @@ Popup {
         compactSideSwitch.checked = backend.compactSidebar;
         shortcutHintsSwitch.checked = backend.showShortcutHints;
         clock24Switch.checked = backend.use24HourClock;
+        cavemanSwitch.checked = backend.bluCavemanMode;
+        context7Switch.checked = backend.bluContext7Enabled;
         autoExtractSwitch.checked = backend.autoExtractPortal;
         notifySwitch.checked = backend.notificationsEnabled;
         alarmSoundSwitch.checked = backend.alarmSoundEnabled;
@@ -101,6 +103,8 @@ Popup {
         backend.compactSidebar = compactSideSwitch.checked;
         backend.showShortcutHints = shortcutHintsSwitch.checked;
         backend.use24HourClock = clock24Switch.checked;
+        backend.bluCavemanMode = cavemanSwitch.checked;
+        backend.bluContext7Enabled = context7Switch.checked;
         backend.autoExtractPortal = autoExtractSwitch.checked;
         backend.notificationsEnabled = notifySwitch.checked;
         backend.alarmSoundEnabled = alarmSoundSwitch.checked;
@@ -141,7 +145,8 @@ Popup {
         // Top Title Strip (48px)
         Rectangle {
             Layout.fillWidth: true
-            height: 48
+            Layout.preferredHeight: 48
+            implicitHeight: 48
             color: win.bgVoid
             radius: 10
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 10; color: win.bgVoid }
@@ -250,6 +255,7 @@ Popup {
                 Layout.fillHeight: true
                 contentWidth: availableWidth
                 clip: true
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                 ColumnLayout {
                     width: parent.width
@@ -568,15 +574,16 @@ Popup {
                     ColumnLayout {
                         visible: modal.activeSection === "ai"
                         Layout.fillWidth: true
-                        Layout.margins: 20
-                        spacing: 14
+                        Layout.margins: 22
+                        Layout.bottomMargin: 28
+                        spacing: 16
 
                         Text { text: qsTr("Blu AI & Mail Gist Configuration"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 6
-                            Text { text: qsTr("Provider"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                            Text { text: qsTr("Provider"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12; font.weight: Font.Medium }
                             BrutalDropdown {
                                 Layout.fillWidth: true
                                 model: [
@@ -681,6 +688,20 @@ Popup {
                             suffix: ""
                         }
 
+                        BrutalSwitch {
+                            id: cavemanSwitch
+                            Layout.fillWidth: true
+                            label: qsTr("Caveman Ultra-Terse Voice (Skill Loaded)")
+                            hint: qsTr("Drops filler while keeping all attendance numbers, code, DevTools errors & steps exact.")
+                        }
+
+                        BrutalSwitch {
+                            id: context7Switch
+                            Layout.fillWidth: true
+                            label: qsTr("Context7 Live Docs + DevTools Training")
+                            hint: qsTr("Auto-fetches up-to-date framework & DevTools documentation via Context7 API when needed.")
+                        }
+
                         BrutalSlider {
                             id: pdfPagesSlider
                             Layout.fillWidth: true
@@ -704,6 +725,7 @@ Popup {
 
                         RowLayout {
                             spacing: 8
+                            Layout.bottomMargin: 16
                             BrutalButton {
                                 text: backend.aiBusy ? qsTr("Testing...") : qsTr("Test Connection")
                                 enabled: !backend.aiBusy
@@ -863,34 +885,38 @@ Popup {
 
                         RowLayout {
                             spacing: 8
+                            Layout.bottomMargin: 16
                             BrutalButton { text: qsTr("Test Fullscreen Alarm"); onClicked: backend.triggerTestAlarm() }
                             BrutalButton { text: qsTr("Test Notification"); onClicked: backend.sendTestNotification() }
                         }
                     }
+                    Item { Layout.fillWidth: true; implicitHeight: 16 }
                 }
             }
         }
 
-        // Bottom Save Bar (Always Pinned Visible)
+                        // Bottom Save Bar (Always Pinned Visible)
         Rectangle {
             Layout.fillWidth: true
-            height: 50
+            Layout.preferredHeight: 56
+            implicitHeight: 56
             color: win.bgVoid
             radius: 10
             Rectangle { anchors.top: parent.top; width: parent.width; height: 10; color: win.bgVoid }
-            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.ruleColor }
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.ruleStrong }
 
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 20
-                anchors.rightMargin: 16
-                spacing: 8
+                anchors.rightMargin: 18
+                spacing: 10
 
                 Text {
                     text: backend.errorMessage.length > 0 ? backend.errorMessage : backend.statusMessage
                     color: backend.errorMessage.length > 0 ? win.inkDanger : win.inkSecondary
                     font.family: win.uiFont
                     font.pixelSize: 12
+                    opacity: 0.85
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                 }

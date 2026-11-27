@@ -36,11 +36,11 @@ ApplicationWindow {
     readonly property color bgCard: "#0C0C0E"
     readonly property color bgHover: "#151519"
     readonly property color bgCardHover: "#151519"
-    readonly property color ruleColor: "#1A1A20"
-    readonly property color ruleStrong: "#2A2A32"
+    readonly property color ruleColor: "#262630"
+    readonly property color ruleStrong: "#3A3A46"
     readonly property color inkPrimary: "#F5F5F7"
-    readonly property color inkSecondary: "#9A9AA6"
-    readonly property color inkMuted: "#5D5D67"
+    readonly property color inkSecondary: "#BCBCC8"
+    readonly property color inkMuted: "#92929F"
     readonly property color inkSafe: "#4ADE80"
     readonly property color inkWarn: "#FBBF24"
     readonly property color inkDanger: "#F87171"
@@ -292,7 +292,7 @@ ApplicationWindow {
                                     Layout.preferredWidth: 15
                                     Layout.preferredHeight: 15
                                     name: modelData.key
-                                    iconColor: active ? win.activeAccent : (navHover.hovered ? win.inkPrimary : win.inkMuted)
+                                    iconColor: active ? win.activeAccent : (navHover.hovered ? win.inkPrimary : win.inkSecondary)
                                 }
                                 Text {
                                     Layout.fillWidth: true
@@ -440,18 +440,19 @@ ApplicationWindow {
 
                         // Interactive Blu Mascot Pill
                         Rectangle {
-                            width: bluPillRow.implicitWidth + 20
+                            Layout.preferredWidth: bluPillRow.implicitWidth + 28
+                            Layout.minimumWidth: bluPillRow.implicitWidth + 28
                             height: 30
                             radius: 15
                             color: bluPillHover.hovered ? win.bgCardHover : win.bgCard
                             border.width: 1
-                            border.color: backend.bluBusy ? "#38BDF8" : win.ruleColor
+                            border.color: backend.bluBusy ? "#38BDF8" : win.ruleStrong
                             Behavior on color { ColorAnimation { duration: 110 } }
 
                             RowLayout {
                                 id: bluPillRow
                                 anchors.centerIn: parent
-                                spacing: 6
+                                spacing: 7
                                 BluOrb { orbSize: 18; mood: backend.bluStatusMood }
                                 Text {
                                     text: backend.bluBusy ? qsTr("Thinking...") : qsTr("Blu")
@@ -463,9 +464,10 @@ ApplicationWindow {
                                 Text {
                                     visible: backend.showShortcutHints
                                     text: "B"
-                                    color: win.inkMuted
+                                    color: win.inkSecondary
                                     font.family: win.monoFont
                                     font.pixelSize: 10
+                                    font.bold: true
                                 }
                             }
                             HoverHandler { id: bluPillHover }

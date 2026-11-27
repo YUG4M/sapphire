@@ -371,6 +371,49 @@ private slots:
         QVERIFY(!backend.alarms().isEmpty());
     }
 
+    void bluAttachmentsCavemanAndSkillsLoaded()
+    {
+        QFile cavemanFile(QStringLiteral(":/skills/caveman.md"));
+        QVERIFY(cavemanFile.open(QIODevice::ReadOnly));
+        const QByteArray cavemanBytes = cavemanFile.readAll();
+        QVERIFY(cavemanBytes.contains("Caveman"));
+
+        QFile devtoolsFile(QStringLiteral(":/skills/devtools.md"));
+        QVERIFY(devtoolsFile.open(QIODevice::ReadOnly));
+        const QByteArray devtoolsBytes = devtoolsFile.readAll();
+        QVERIFY(devtoolsBytes.contains("DevTools"));
+        QVERIFY(devtoolsBytes.contains("Context7"));
+
+        QTemporaryDir dir;
+        Backend backend(dir.path());
+        backend.setBluCavemanMode(true);
+        backend.setBluContext7Enabled(false);
+
+        const QString imgPath = dir.filePath("shot.png");
+        write(imgPath, QByteArray::fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="));
+        const QString logPath = dir.filePath("console.log");
+        write(logPath, QByteArray("TypeError: Cannot read properties of undefined (reading 'map')\n"));
+
+        QVERIFY(backend.addBluAttachment(QUrl::fromLocalFile(imgPath).toString()));
+        QVERIFY(backend.addBluAttachment(logPath));
+        QCOMPARE(backend.bluAttachments().size(), 2);
+        QVERIFY(backend.bluAttachments().at(0).toMap().value("isImage").toBool());
+        QVERIFY(!backend.bluAttachments().at(1).toMap().value("isImage").toBool());
+
+        // Sending offline message should record attachment metadata on user message and clear staging list
+        backend.askBlu("Check screenshot and error log");
+        QCOMPARE(backend.bluAttachments().size(), 0);
+        QVERIFY(backend.bluMessages().size() >= 2);
+        const QVariantList sentAttachments = backend.bluMessages().at(0).toMap().value("attachments").toList();
+        QCOMPARE(sentAttachments.size(), 2);
+
+        QVERIFY(!backend.removeBluAttachment(99));
+
+        Backend reloaded(dir.path());
+        QCOMPARE(reloaded.bluCavemanMode(), true);
+        QCOMPARE(reloaded.bluContext7Enabled(), false);
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

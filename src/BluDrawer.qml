@@ -119,6 +119,20 @@ Popup {
                 spacing: 6
 
                 BrutalButton {
+                    text: qsTr("Caveman")
+                    active: backend.bluCavemanMode
+                    activeBorderColor: win.inkWarn
+                    activeTextColor: win.inkWarn
+                    implicitHeight: 28
+                    onClicked: backend.bluCavemanMode = !backend.bluCavemanMode
+                }
+                BrutalButton {
+                    text: qsTr("+ File")
+                    enabled: !backend.bluBusy
+                    implicitHeight: 28
+                    onClicked: backend.pickBluAttachment()
+                }
+                BrutalButton {
                     text: qsTr("Sync Attendance")
                     implicitHeight: 28
                     onClicked: {
@@ -212,10 +226,12 @@ Popup {
                 spacing: 10
                 clip: true
                 model: backend.bluMessages
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool isUser: modelData.role === "user"
+                    readonly property var msgAttachments: modelData.attachments || []
                     width: ListView.view.width
                     implicitHeight: msgCol.implicitHeight + 20
                     radius: 10
@@ -227,7 +243,7 @@ Popup {
                         id: msgCol
                         anchors.fill: parent
                         anchors.margins: 12
-                        spacing: 4
+                        spacing: 6
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -247,6 +263,42 @@ Popup {
                             }
                         }
 
+                        Flow {
+                            visible: msgAttachments.length > 0
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: msgAttachments
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    width: drwAttRow.implicitWidth + 12
+                                    height: modelData.isImage ? 40 : 24
+                                    radius: 5
+                                    color: win.bgElevated
+                                    border.width: 1
+                                    border.color: win.ruleStrong
+                                    RowLayout {
+                                        id: drwAttRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Image {
+                                            visible: modelData.isImage
+                                            source: modelData.previewUrl || ""
+                                            Layout.preferredWidth: 30
+                                            Layout.preferredHeight: 30
+                                            fillMode: Image.PreserveAspectCrop
+                                        }
+                                        Text {
+                                            text: modelData.name || ""
+                                            color: win.inkPrimary
+                                            font.family: win.monoFont
+                                            font.pixelSize: 10
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Text {
                             Layout.fillWidth: true
                             text: modelData.text || ""
@@ -256,6 +308,87 @@ Popup {
                             font.family: win.uiFont
                             font.pixelSize: 13
                             lineHeight: 1.4
+                        }
+                    }
+                }
+            }
+
+            DropArea {
+                id: drawerDropArea
+                anchors.fill: parent
+                onDropped: function(drop) {
+                    if (drop.hasUrls) {
+                        for (var i = 0; i < drop.urls.length; i++)
+                            backend.addBluAttachment(drop.urls[i].toString());
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    visible: drawerDropArea.containsDrag
+                    radius: 10
+                    color: "#D9050506"
+                    border.width: 2
+                    border.color: win.activeAccent
+                    Text {
+                        anchors.centerIn: parent
+                        text: qsTr("Drop image, PDF, or code file for Blu")
+                        color: win.inkPrimary
+                        font.family: win.uiFont
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
+        }
+
+        // Staged Attachments Bar
+        Rectangle {
+            visible: backend.bluAttachments.length > 0
+            Layout.fillWidth: true
+            implicitHeight: drawerAttachFlow.implicitHeight + 12
+            color: win.bgBase
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.ruleColor }
+
+            Flow {
+                id: drawerAttachFlow
+                anchors.fill: parent
+                anchors.margins: 6
+                spacing: 6
+                Repeater {
+                    model: backend.bluAttachments
+                    delegate: Rectangle {
+                        required property var modelData
+                        required property int index
+                        height: modelData.isImage ? 34 : 24
+                        width: drwStRow.implicitWidth + 12
+                        radius: 6
+                        color: win.bgElevated
+                        border.width: 1
+                        border.color: win.ruleStrong
+                        RowLayout {
+                            id: drwStRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Image {
+                                visible: modelData.isImage
+                                source: modelData.previewUrl || ""
+                                Layout.preferredWidth: 24
+                                Layout.preferredHeight: 24
+                                fillMode: Image.PreserveAspectCrop
+                            }
+                            Text {
+                                text: modelData.name || ""
+                                color: win.inkPrimary
+                                font.family: win.monoFont
+                                font.pixelSize: 10
+                            }
+                            Text {
+                                text: "×"
+                                color: win.inkSecondary
+                                font.pixelSize: 12
+                                TapHandler { onTapped: backend.removeBluAttachment(index) }
+                            }
                         }
                     }
                 }
@@ -280,9 +413,9 @@ Popup {
                 BrutalField {
                     id: chatField
                     Layout.fillWidth: true
-                    placeholderText: qsTr("Ask Blu about any course, PDF, exam, or skip margin...")
+                    placeholderText: qsTr("Ask Blu about courses, screenshots, DevTools bugs...")
                     onAccepted: {
-                        if (text.trim().length > 0 && !backend.bluBusy) {
+                        if ((text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy) {
                             backend.askBlu(text.trim(), "");
                             text = "";
                         }
@@ -291,7 +424,7 @@ Popup {
 
                 AccentButton {
                     text: backend.bluBusy ? qsTr("...") : qsTr("Ask")
-                    enabled: chatField.text.trim().length > 0 && !backend.bluBusy
+                    enabled: (chatField.text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy
                     onClicked: {
                         backend.askBlu(chatField.text.trim(), "");
                         chatField.text = "";

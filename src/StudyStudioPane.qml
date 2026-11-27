@@ -696,6 +696,7 @@ Item {
                             Layout.fillHeight: true
                             visible: !root.previewMode
                             clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                             TextArea {
                                 id: bodyArea
@@ -719,6 +720,7 @@ Item {
                             visible: root.previewMode
                             contentWidth: availableWidth
                             clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                             Text {
                                 width: parent.width
@@ -850,18 +852,27 @@ Item {
                 }
 
                 // Flashcard Review Stage
-                Item {
+                ScrollView {
+                    id: cardStageScroll
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    contentWidth: availableWidth
+                    clip: true
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
-                    readonly property var cards: root.filteredCards()
-                    readonly property var card: root.currentCard()
+                    Item {
+                        width: cardStageScroll.availableWidth
+                        height: Math.max(cardStageScroll.height, cardReviewCol.visible ? (cardReviewCol.implicitHeight + 48) : (cardEmptyCol.implicitHeight + 48))
 
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        visible: parent.card === null
-                        width: Math.min(440, parent.width - 48)
-                        spacing: 12
+                        readonly property var cards: root.filteredCards()
+                        readonly property var card: root.currentCard()
+
+                        ColumnLayout {
+                            id: cardEmptyCol
+                            anchors.centerIn: parent
+                            visible: parent.card === null
+                            width: Math.min(440, parent.width - 48)
+                            spacing: 12
 
                         Text {
                             Layout.fillWidth: true
@@ -884,6 +895,7 @@ Item {
                     }
 
                     ColumnLayout {
+                        id: cardReviewCol
                         anchors.centerIn: parent
                         visible: parent.card !== null
                         width: Math.min(680, parent.width - 64)
@@ -1016,6 +1028,7 @@ Item {
                         }
                     }
                 }
+                }
             }
 
             // ==========================================================
@@ -1026,6 +1039,7 @@ Item {
                 visible: root.studioMode === "analytics"
                 contentWidth: availableWidth
                 clip: true
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
                 ColumnLayout {
                     width: parent.width

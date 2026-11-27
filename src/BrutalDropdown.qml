@@ -50,8 +50,8 @@ ComboBox {
     background: Rectangle {
         color: win.bgBase
         border.width: 1
-        border.color: control.pressed || control.popup.visible ? win.activeAccent : win.ruleColor
-        radius: 7
+        border.color: control.pressed || control.popup.visible ? win.activeAccent : win.ruleStrong
+        radius: 8
     }
 
     popup: Popup {
@@ -64,7 +64,7 @@ ComboBox {
             implicitHeight: contentHeight
             model: control.popup.visible ? control.delegateModel : null
             currentIndex: control.highlightedIndex
-            ScrollIndicator.vertical: ScrollIndicator {}
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
         }
         background: Rectangle {
             color: win.bgCard
