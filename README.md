@@ -48,6 +48,22 @@ sapphire export backup.json --json
 sapphire skill install --json
 ```
 
+## Prerequisites (Qt 6)
+
+Install Qt 6 Core/Quick/Controls/WebEngine/Pdf (`>= 6.5` recommended):
+
+```sh
+# Arch Linux / Omarchy
+sudo pacman -S --needed base-devel qt6-base qt6-declarative qt6-webengine qt6-wayland xdg-desktop-portal libnotify
+
+# Ubuntu / Debian (24.04+)
+sudo apt install build-essential qt6-base-dev qt6-declarative-dev qt6-webengine-dev qt6-pdf-dev \
+  qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-pdf qml6-module-qtwebengine
+
+# Fedora
+sudo dnf install gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebengine-devel libnotify
+```
+
 ## Build, Test, and Install
 
 ```sh

@@ -5,6 +5,28 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 mkdir -p "$ROOT/build/tests"
 cd "$ROOT/build/tests"
 
-qmake6 "$ROOT/tests/sapphire_tests.pro"
-make -j"$(nproc)"
+find_qmake6() {
+    for cmd in qmake6 qmake-qt6 /usr/lib/qt6/bin/qmake /usr/lib64/qt6/bin/qmake /opt/homebrew/opt/qt/bin/qmake /usr/local/opt/qt/bin/qmake qmake; do
+        if command -v "$cmd" >/dev/null 2>&1 || [ -x "$cmd" ]; then
+            ver="$("$cmd" -query QT_VERSION 2>/dev/null || true)"
+            case "$ver" in
+                6.*)
+                    printf '%s\n' "$cmd"
+                    return 0
+                    ;;
+            esac
+        fi
+    done
+    return 1
+}
+
+if ! QMAKE="$(find_qmake6)"; then
+    echo "Error: Qt 6 qmake (qmake6 / qmake-qt6) not found." >&2
+    exit 1
+fi
+
+JOBS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+"$QMAKE" "$ROOT/tests/sapphire_tests.pro"
+make -j"$JOBS"
 QT_QPA_PLATFORM=offscreen ./sapphire_tests

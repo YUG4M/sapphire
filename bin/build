@@ -5,7 +5,38 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 mkdir -p "$ROOT/build"
 cd "$ROOT/build"
 
-qmake6 "$ROOT/sapphire.pro"
-make -j"$(nproc)"
+find_qmake6() {
+    for cmd in qmake6 qmake-qt6 /usr/lib/qt6/bin/qmake /usr/lib64/qt6/bin/qmake /opt/homebrew/opt/qt/bin/qmake /usr/local/opt/qt/bin/qmake qmake; do
+        if command -v "$cmd" >/dev/null 2>&1 || [ -x "$cmd" ]; then
+            ver="$("$cmd" -query QT_VERSION 2>/dev/null || true)"
+            case "$ver" in
+                6.*)
+                    printf '%s\n' "$cmd"
+                    return 0
+                    ;;
+            esac
+        fi
+    done
+    return 1
+}
+
+if ! QMAKE="$(find_qmake6)"; then
+    echo "Error: Qt 6 qmake (qmake6 / qmake-qt6) not found." >&2
+    echo "Install Qt 6 dev packages first:" >&2
+    echo "  Arch/Omarchy : sudo pacman -S --needed base-devel qt6-base qt6-declarative qt6-webengine" >&2
+    echo "  Ubuntu/Debian: sudo apt install build-essential qt6-base-dev qt6-declarative-dev qt6-webengine-dev qt6-pdf-dev" >&2
+    echo "  Fedora       : sudo dnf install gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebengine-devel" >&2
+    exit 1
+fi
+
+JOBS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+if ! "$QMAKE" "$ROOT/sapphire.pro"; then
+    echo "Error: qmake failed (missing Qt 6 modules such as declarative/webengine/pdfquick)." >&2
+    echo "Ensure qt6-declarative + qt6-webengine (and qt6-pdf-dev on Debian/Ubuntu) are installed." >&2
+    exit 1
+fi
+
+make -j"$JOBS"
 
 echo "Built $ROOT/build/sapphire"

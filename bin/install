@@ -3,5 +3,14 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 "$ROOT/bin/build"
-cd "$ROOT/pkgbuild"
-exec makepkg -fsi "$@"
+
+if command -v makepkg >/dev/null 2>&1 && [ -f /etc/arch-release ]; then
+    cd "$ROOT/pkgbuild"
+    exec makepkg -fsi "$@"
+fi
+
+PREFIX="${PREFIX:-$HOME/.local}"
+install -Dm755 "$ROOT/build/sapphire" "$PREFIX/bin/sapphire"
+install -Dm644 "$ROOT/pkgbuild/sapphire.png" "$PREFIX/share/icons/hicolor/512x512/apps/sapphire.png"
+install -Dm644 "$ROOT/pkgbuild/sapphire.desktop" "$PREFIX/share/applications/sapphire.desktop"
+echo "Installed sapphire to $PREFIX/bin/sapphire"
