@@ -5,6 +5,8 @@ TARGET = sapphire
 TEMPLATE = app
 
 HEADERS += \
+    src/credentialstore.h \
+    src/attendanceparser.h \
     src/alarmplayer.h \
     src/backend.h \
     src/cli.h \
@@ -15,6 +17,10 @@ HEADERS += \
     src/translator.h
 
 SOURCES += \
+    src/credentialstore.cpp \
+    src/attendanceparser.cpp \
+    src/backendattendance.cpp \
+    src/backendblu.cpp \
     src/alarmplayer.cpp \
     src/backend.cpp \
     src/cli.cpp \

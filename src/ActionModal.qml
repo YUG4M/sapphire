@@ -14,16 +14,17 @@ Popup {
     enter: Transition {}
     exit: Transition {}
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    Overlay.modal: Rectangle { color: "#A8000000" }
 
     property string mode: "task" // "task", "course", "slot", "doc"
     property string editCourseId: ""
     property string preselectedCourseId: ""
 
     background: Rectangle {
-        color: win.bgBase
+        color: win.bgCard
         border.color: win.ruleStrong
         border.width: 1
-        radius: 10
+        radius: 12
     }
 
     function courseChoices() {
@@ -60,6 +61,7 @@ Popup {
             cCredits.text = "3";
             cMinAtt.text = "75";
             cGrade.text = "";
+            cSemester.text = "";
             cMoodle.text = "";
         } else if (mode === "task") {
             tTitle.text = "";
@@ -100,6 +102,7 @@ Popup {
                 cCredits.text = String(c.credits);
                 cMinAtt.text = String(c.minAttendance);
                 cGrade.text = c.gradePercent >= 0 ? String(c.gradePercent) : "";
+                cSemester.text = c.semester || "";
                 cMoodle.text = c.moodleCourseUrl;
                 open();
                 return;
@@ -299,10 +302,19 @@ Popup {
                     placeholderText: qsTr("Grade % (opt)")
                 }
             }
-            BrutalField {
-                id: cMoodle
+            RowLayout {
                 Layout.fillWidth: true
-                placeholderText: qsTr("Moodle course URL (optional)")
+                spacing: 8
+                BrutalField {
+                    id: cSemester
+                    Layout.preferredWidth: 140
+                    placeholderText: qsTr("Semester (e.g. Sem V)")
+                }
+                BrutalField {
+                    id: cMoodle
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Moodle course URL (optional)")
+                }
             }
         }
 
@@ -379,9 +391,9 @@ Popup {
                         var minA = parseInt(cMinAtt.text) || 75;
                         var grade = cGrade.text.trim().length > 0 ? parseFloat(cGrade.text) : -1.0;
                         if (modal.editCourseId.length > 0)
-                            ok = backend.updateCourse(modal.editCourseId, cCode.text, cName.text, cInstructor.text, cEmail.text, cRoom.text, cColor.text, credits, minA, cMoodle.text, grade);
+                            ok = backend.updateCourse(modal.editCourseId, cCode.text, cName.text, cInstructor.text, cEmail.text, cRoom.text, cColor.text, credits, minA, cMoodle.text, grade, cSemester.text);
                         else
-                            ok = backend.addCourse(cCode.text, cName.text, cInstructor.text, cEmail.text, cRoom.text, cColor.text, credits, minA, cMoodle.text, grade).length > 0;
+                            ok = backend.addCourse(cCode.text, cName.text, cInstructor.text, cEmail.text, cRoom.text, cColor.text, credits, minA, cMoodle.text, grade, cSemester.text).length > 0;
                     } else if (modal.mode === "doc") {
                         var dc = dCourse.currentIndex >= 0 ? choices[dCourse.currentIndex].id : "";
                         ok = backend.addDocument(dc, dTitle.text, dUrl.text, dKind.currentText, dFolder.currentText, dTerm.text).length > 0;

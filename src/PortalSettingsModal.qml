@@ -13,19 +13,35 @@ Popup {
     enter: Transition {}
     exit: Transition {}
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    Overlay.modal: Rectangle { color: "#A8000000" }
 
     signal requestClose()
+    signal requestShowWelcome()
     onClosed: requestClose()
 
-    property string activeSection: "general" // "general" | "goals" | "sicsr" | "portals" | "ai" | "alarms"
+    property string activeSection: "general" // "general" | "profile" | "goals" | "sicsr" | "portals" | "auth" | "ai" | "alarms"
     property bool showApiKey: false
     property bool confirmClear: false
+    property string draftWindowPreset: "balanced"
+    property string draftUiDensity: "balanced"
+    property string draftSicsrSyncRange: "latest"
+    property string draftAiProvider: "gemini"
+    property string draftBluPersonality: "humble_sassy"
+    property string draftAiSummaryStyle: "action"
+    property int draftDefaultSnooze: 5
 
     function loadFromBackend() {
         confirmClear = false;
+        draftWindowPreset = backend.windowPreset;
+        draftUiDensity = backend.uiDensity;
+        draftSicsrSyncRange = backend.sicsrSyncRange;
+        draftAiProvider = backend.aiProvider;
+        draftBluPersonality = backend.bluPersonality;
+        draftAiSummaryStyle = backend.aiSummaryStyle;
+        draftDefaultSnooze = backend.defaultSnoozeMinutes;
+
         semField.text = backend.semesterName;
         moodleField.text = backend.moodleUrl;
-        moodleAttUrlField.text = backend.moodleAttendanceUrl;
         feedField.text = backend.moodleFeedUrl;
         mailField.text = backend.mailUrl;
         classroomField.text = backend.classroomUrl;
@@ -38,7 +54,7 @@ Popup {
         clock24Switch.checked = backend.use24HourClock;
         cavemanSwitch.checked = backend.bluCavemanMode;
         context7Switch.checked = backend.bluContext7Enabled;
-        autoExtractSwitch.checked = backend.autoExtractPortal;
+        autoGuideSwitch.checked = backend.bluAutoGuideToStudy;
         notifySwitch.checked = backend.notificationsEnabled;
         alarmSoundSwitch.checked = backend.alarmSoundEnabled;
         alarmTakeoverSwitch.checked = backend.alarmTakeoverEnabled;
@@ -65,6 +81,24 @@ Popup {
 
         if (backend.sicsrAvailableBatches.length === 0)
             backend.fetchSicsrBatches();
+
+        var sp = backend.studentProfile || {};
+        profName.text = sp.name || "";
+        profRoll.text = sp.rollNo || "";
+        profEmail.text = sp.email || "";
+        profPhone.text = sp.phone || "";
+        profBio.text = sp.bio || "";
+        profCollege.text = sp.collegeName || "";
+        profProgram.text = sp.program || "";
+        profBatch.text = sp.batch || "";
+        profCampus.text = sp.campus || "";
+        profYear.text = sp.academicYear || "";
+        profMentor.text = sp.mentor || "";
+
+        moodleSiteField.text = backend.moodleSiteUrl || "";
+        moodleTokenField.text = backend.moodleToken || "";
+        googleClientIdField.text = backend.googleClientId || "";
+        googleClientSecretField.text = backend.googleClientSecret || "";
     }
 
     onOpened: loadFromBackend()
@@ -92,7 +126,6 @@ Popup {
     function saveAllSettings() {
         backend.semesterName = semField.text;
         backend.moodleUrl = moodleField.text;
-        backend.moodleAttendanceUrl = moodleAttUrlField.text;
         backend.moodleFeedUrl = feedField.text;
         backend.mailUrl = mailField.text;
         backend.classroomUrl = classroomField.text;
@@ -105,7 +138,7 @@ Popup {
         backend.use24HourClock = clock24Switch.checked;
         backend.bluCavemanMode = cavemanSwitch.checked;
         backend.bluContext7Enabled = context7Switch.checked;
-        backend.autoExtractPortal = autoExtractSwitch.checked;
+        backend.bluAutoGuideToStudy = autoGuideSwitch.checked;
         backend.notificationsEnabled = notifySwitch.checked;
         backend.alarmSoundEnabled = alarmSoundSwitch.checked;
         backend.alarmTakeoverEnabled = alarmTakeoverSwitch.checked;
@@ -129,13 +162,46 @@ Popup {
         backend.aiApiKey = aiKeyField.text;
         backend.aiModel = aiModelField.text;
         backend.aiEndpoint = aiEndpointField.text;
+
+        backend.windowPreset = draftWindowPreset;
+        backend.uiDensity = draftUiDensity;
+        backend.sicsrSyncRange = draftSicsrSyncRange;
+        backend.aiProvider = draftAiProvider;
+        backend.bluPersonality = draftBluPersonality;
+        backend.aiSummaryStyle = draftAiSummaryStyle;
+        backend.defaultSnoozeMinutes = draftDefaultSnooze;
+
+        backend.updateStudentProfile({
+            name: profName.text,
+            rollNo: profRoll.text,
+            email: profEmail.text,
+            phone: profPhone.text,
+            bio: profBio.text,
+            collegeName: profCollege.text,
+            program: profProgram.text,
+            batch: profBatch.text,
+            campus: profCampus.text,
+            academicYear: profYear.text,
+            mentor: profMentor.text
+        });
+
+        backend.moodleSiteUrl = moodleSiteField.text;
+        backend.moodleToken = moodleTokenField.text;
+        backend.googleClientId = googleClientIdField.text;
+        backend.googleClientSecret = googleClientSecretField.text;
+    }
+
+    function secretsSaved() {
+        return aiKeyField.text.trim() === backend.aiApiKey
+            && moodleTokenField.text.trim() === backend.moodleToken
+            && googleClientSecretField.text.trim() === backend.googleClientSecret;
     }
 
     background: Rectangle {
-        color: win.bgBase
+        color: win.bgCard
         border.color: win.ruleStrong
         border.width: 1
-        radius: 10
+        radius: 12
     }
 
     ColumnLayout {
@@ -201,9 +267,11 @@ Popup {
                         Repeater {
                             model: [
                                 { id: "general", label: qsTr("Appearance & Window") },
+                                { id: "profile", label: qsTr("Student Profile") },
                                 { id: "goals", label: qsTr("Attendance & Goals") },
-                                { id: "sicsr", label: qsTr("SICSR & Moodle") },
-                                { id: "portals", label: qsTr("Portals & Data") },
+                                { id: "sicsr", label: qsTr("Campus Sync (optional)") },
+                                { id: "portals", label: qsTr("Links & Feeds") },
+                                { id: "auth", label: qsTr("Advanced connections") },
                                 { id: "ai", label: qsTr("Blu AI & Mail Gist") },
                                 { id: "alarms", label: qsTr("Alarms & Takeover") }
                             ]
@@ -313,8 +381,8 @@ Popup {
                                     delegate: BrutalButton {
                                         required property var modelData
                                         text: modelData.label
-                                        active: backend.windowPreset === modelData.id
-                                        onClicked: backend.windowPreset = modelData.id
+                                        active: modal.draftWindowPreset === modelData.id
+                                        onClicked: modal.draftWindowPreset = modelData.id
                                     }
                                 }
                             }
@@ -335,8 +403,8 @@ Popup {
                                     delegate: BrutalButton {
                                         required property var modelData
                                         text: modelData.label
-                                        active: backend.uiDensity === modelData.id
-                                        onClicked: backend.uiDensity = modelData.id
+                                        active: modal.draftUiDensity === modelData.id
+                                        onClicked: modal.draftUiDensity = modelData.id
                                     }
                                 }
                             }
@@ -346,7 +414,125 @@ Popup {
                             Layout.fillWidth: true
                             spacing: 6
                             Text { text: qsTr("Semester Label"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
-                            BrutalField { id: semField; Layout.fillWidth: true; placeholderText: qsTr("Semester V · SICSR") }
+                            BrutalField { id: semField; Layout.fillWidth: true; placeholderText: qsTr("Semester · Your College") }
+                        }
+                    }
+
+                    // PROFILE
+                    ColumnLayout {
+                        visible: modal.activeSection === "profile"
+                        Layout.fillWidth: true
+                        Layout.margins: 20
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: qsTr("Student Profile"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
+                            Item { Layout.fillWidth: true }
+                            BrutalButton { text: qsTr("Export .md"); flat: true; onClicked: backend.exportProfileSummary() }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            BrutalField { id: profName; Layout.fillWidth: true; placeholderText: qsTr("Full Name") }
+                            BrutalField { id: profRoll; Layout.preferredWidth: 160; placeholderText: qsTr("PRN / Roll No.") }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            BrutalField { id: profEmail; Layout.fillWidth: true; placeholderText: qsTr("College Email") }
+                            BrutalField { id: profPhone; Layout.preferredWidth: 160; placeholderText: qsTr("Phone (optional)") }
+                        }
+                        BrutalField { id: profBio; Layout.fillWidth: true; placeholderText: qsTr("Academic Goal / Target GPA") }
+                        BrutalField { id: profCollege; Layout.fillWidth: true; placeholderText: qsTr("Institution") }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            BrutalField { id: profProgram; Layout.fillWidth: true; placeholderText: qsTr("Program") }
+                            BrutalField { id: profBatch; Layout.preferredWidth: 180; placeholderText: qsTr("Batch / Division") }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            BrutalField { id: profCampus; Layout.fillWidth: true; placeholderText: qsTr("Campus / City") }
+                            BrutalField { id: profYear; Layout.preferredWidth: 160; placeholderText: qsTr("Academic Year") }
+                        }
+                        BrutalField { id: profMentor; Layout.fillWidth: true; placeholderText: qsTr("Faculty Mentor") }
+                    }
+
+                    // AUTH
+                    ColumnLayout {
+                        visible: modal.activeSection === "auth"
+                        Layout.fillWidth: true
+                        Layout.margins: 20
+                        spacing: 14
+
+                        Text { text: qsTr("Advanced connections"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: qsTr("Optional advanced connections. Moodle attendance works through Portal without a token. Google services open in your browser; API sync needs a configured OAuth client. Credentials require an available OS keyring.")
+                            color: win.inkMuted
+                            font.family: win.uiFont
+                            font.pixelSize: 12
+                        }
+
+                        Text { text: backend.buildVersion; color: win.inkMuted; font.family: win.monoFont; font.pixelSize: 10 }
+                        Text { text: qsTr("Moodle"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        BrutalField { id: moodleSiteField; Layout.fillWidth: true; placeholderText: qsTr("Moodle site URL (https://lms.example.edu)") }
+                        BrutalField { id: moodleTokenField; Layout.fillWidth: true; placeholderText: qsTr("Webservice token"); echoMode: TextInput.Password }
+                        Text {
+                            text: backend.moodleAuthStatus
+                            color: backend.moodleTokenConfigured ? win.inkSafe : win.inkMuted
+                            font.family: win.uiFont
+                            font.pixelSize: 11
+                        }
+                        BrutalButton {
+                            text: qsTr("Test Moodle Token")
+                            flat: true
+                            onClicked: {
+                                modal.saveAllSettings();
+                                if (moodleTokenField.text.trim() === backend.moodleToken)
+                                    backend.testMoodleToken();
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: win.ruleColor }
+
+                        Text { text: qsTr("Google OAuth (Desktop)"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        BrutalField { id: googleClientIdField; Layout.fillWidth: true; placeholderText: qsTr("OAuth client ID") }
+                        BrutalField { id: googleClientSecretField; Layout.fillWidth: true; placeholderText: qsTr("OAuth client secret"); echoMode: TextInput.Password }
+                        Text {
+                            text: backend.googleAuthStatus
+                            color: backend.googleConnected ? win.inkSafe : win.inkMuted
+                            font.family: win.uiFont
+                            font.pixelSize: 11
+                        }
+                        RowLayout {
+                            spacing: 8
+                            AccentButton {
+                                text: qsTr("Connect Google")
+                                onClicked: {
+                                    modal.saveAllSettings();
+                                    if (googleClientSecretField.text.trim() === backend.googleClientSecret)
+                                        backend.startGoogleOAuth();
+                                }
+                            }
+                            BrutalButton {
+                                text: qsTr("Disconnect")
+                                flat: true
+                                enabled: backend.googleConnected
+                                onClicked: backend.disconnectGoogle()
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: qsTr("Scopes: Classroom, Calendar, Drive, Gmail. Drop client ID/secret here, then Connect opens your browser.")
+                            color: win.inkMuted
+                            font.family: win.uiFont
+                            font.pixelSize: 11
                         }
                     }
 
@@ -417,7 +603,7 @@ Popup {
                         }
                     }
 
-                    // 3. SICSR & MOODLE SYNC
+                    // 3. OPTIONAL SICSR CAMPUS ADAPTER
                     ColumnLayout {
                         visible: modal.activeSection === "sicsr"
                         Layout.fillWidth: true
@@ -426,7 +612,7 @@ Popup {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("SICSR Timetable & Moodle Sync"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
+                            Text { text: qsTr("SICSR Timetable (Optional)"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
                             Item { Layout.fillWidth: true }
                             BrutalButton { text: backend.busy ? qsTr("Loading...") : qsTr("Refresh Batches"); enabled: !backend.busy; implicitHeight: 30; onClicked: backend.fetchSicsrBatches() }
                             AccentButton { text: qsTr("Sync Now"); enabled: !backend.busy && backend.sicsrBatches.length > 0; implicitHeight: 30; onClicked: backend.syncSicsrTimetable() }
@@ -444,9 +630,9 @@ Popup {
                                     { id: "week", label: qsTr("Current Calendar Week Only") }
                                 ]
                                 textRole: "label"
-                                currentIndex: backend.sicsrSyncRange === "semester" ? 1 : (backend.sicsrSyncRange === "week" ? 2 : 0)
+                                currentIndex: modal.draftSicsrSyncRange === "semester" ? 1 : (modal.draftSicsrSyncRange === "week" ? 2 : 0)
                                 onActivated: function(idx) {
-                                    backend.sicsrSyncRange = model[idx].id;
+                                    modal.draftSicsrSyncRange = model[idx].id;
                                 }
                             }
                         }
@@ -492,30 +678,24 @@ Popup {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 6
-                            Text { text: qsTr("Official Moodle Attendance Source-of-Truth URL"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
-                            RowLayout {
+                            Text {
                                 Layout.fillWidth: true
-                                spacing: 8
-                                BrutalField { id: moodleAttUrlField; Layout.fillWidth: true }
-                                BrutalButton {
-                                    text: qsTr("Sync Attendance")
-                                    onClicked: {
-                                        modal.saveAllSettings();
-                                        modal.requestClose();
-                                        backend.requestMoodleAttendanceSync();
-                                    }
-                                }
+                                text: qsTr("Moodle attendance is included in Sync Moodle when your site enables the Attendance web-service. Some colleges restrict access to this data.")
+                                color: win.inkMuted
+                                font.family: win.uiFont
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
                             }
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 6
-                            Text { text: qsTr("Moodle iCal Export Feed (.ics)"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                            Text { text: qsTr("Moodle calendar only · private iCal feed (.ics)"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
-                                BrutalField { id: feedField; Layout.fillWidth: true; placeholderText: qsTr("https://lms.sicsr.ac.in/calendar/export_execute.php?...") }
+                                BrutalField { id: feedField; Layout.fillWidth: true; placeholderText: qsTr("https://moodle.yourcollege.edu/calendar/export_execute.php?...") }
                                 BrutalButton { text: qsTr("Sync Feed"); enabled: !backend.busy; onClicked: { backend.moodleFeedUrl = feedField.text; backend.syncMoodleFeed(); } }
                                 BrutalButton { text: qsTr("Import .ics"); onClicked: backend.pickAndImportIcs() }
                             }
@@ -531,13 +711,6 @@ Popup {
 
                         Text { text: qsTr("Portals & Data Management"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold }
 
-                        BrutalSwitch {
-                            id: autoExtractSwitch
-                            Layout.fillWidth: true
-                            label: qsTr("Auto-Extract Gmail & Moodle on Load")
-                            hint: qsTr("Extract unread mail highlights and Moodle deadlines when pages finish loading.")
-                        }
-
                         ColumnLayout { Layout.fillWidth: true; spacing: 5; Text { text: qsTr("Moodle URL"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 } BrutalField { id: moodleField; Layout.fillWidth: true } }
                         ColumnLayout { Layout.fillWidth: true; spacing: 5; Text { text: qsTr("Gmail URL"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 } BrutalField { id: mailField; Layout.fillWidth: true } }
                         ColumnLayout { Layout.fillWidth: true; spacing: 5; Text { text: qsTr("Classroom URL"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 } BrutalField { id: classroomField; Layout.fillWidth: true } }
@@ -551,7 +724,7 @@ Popup {
                             Layout.fillWidth: true
                             spacing: 8
                             BrutalButton { text: qsTr("Backup JSON"); onClicked: backend.pickAndExportData() }
-                            BrutalButton { text: qsTr("Clear Web Cache"); onClicked: backend.clearWebCache() }
+                            BrutalButton { text: qsTr("Restore JSON"); onClicked: backend.pickAndImportData() }
                             BrutalButton { text: qsTr("Clear Mail Gist"); onClicked: backend.clearMailGist() }
                             BrutalButton {
                                 text: modal.confirmClear ? qsTr("Click Again to Confirm") : qsTr("Reset All Data")
@@ -591,8 +764,8 @@ Popup {
                                     { id: "openai", label: qsTr("OpenAI-Compatible (OpenAI / Groq / OpenRouter / Ollama)") }
                                 ]
                                 textRole: "label"
-                                currentIndex: backend.aiProvider === "openai" ? 1 : 0
-                                onActivated: function(idx) { backend.aiProvider = model[idx].id; }
+                                currentIndex: modal.draftAiProvider === "openai" ? 1 : 0
+                                onActivated: function(idx) { modal.draftAiProvider = model[idx].id; }
                             }
                         }
 
@@ -651,13 +824,19 @@ Popup {
                                 BrutalDropdown {
                                     Layout.fillWidth: true
                                     model: [
+                                        { id: "humble_sassy", label: qsTr("Humble Sassy Coach") },
                                         { id: "coach", label: qsTr("Concise Coach") },
                                         { id: "socratic", label: qsTr("Socratic Teacher") },
                                         { id: "strict", label: qsTr("Strict Exam Tutor") }
                                     ]
                                     textRole: "label"
-                                    currentIndex: backend.bluPersonality === "socratic" ? 1 : (backend.bluPersonality === "strict" ? 2 : 0)
-                                    onActivated: function(idx) { backend.bluPersonality = model[idx].id; }
+                                    currentIndex: {
+                                        if (modal.draftBluPersonality === "coach") return 1;
+                                        if (modal.draftBluPersonality === "socratic") return 2;
+                                        if (modal.draftBluPersonality === "strict") return 3;
+                                        return 0;
+                                    }
+                                    onActivated: function(idx) { modal.draftBluPersonality = model[idx].id; }
                                 }
                             }
                             ColumnLayout {
@@ -672,8 +851,8 @@ Popup {
                                         { id: "detailed", label: qsTr("Detailed Brief") }
                                     ]
                                     textRole: "label"
-                                    currentIndex: backend.aiSummaryStyle === "terse" ? 0 : (backend.aiSummaryStyle === "detailed" ? 2 : 1)
-                                    onActivated: function(idx) { backend.aiSummaryStyle = model[idx].id; }
+                                    currentIndex: modal.draftAiSummaryStyle === "terse" ? 0 : (modal.draftAiSummaryStyle === "detailed" ? 2 : 1)
+                                    onActivated: function(idx) { modal.draftAiSummaryStyle = model[idx].id; }
                                 }
                             }
                         }
@@ -691,15 +870,43 @@ Popup {
                         BrutalSwitch {
                             id: cavemanSwitch
                             Layout.fillWidth: true
-                            label: qsTr("Caveman Ultra-Terse Voice (Skill Loaded)")
+                            label: qsTr("Caveman · concise replies")
                             hint: qsTr("Drops filler while keeping all attendance numbers, code, DevTools errors & steps exact.")
                         }
 
                         BrutalSwitch {
                             id: context7Switch
                             Layout.fillWidth: true
-                            label: qsTr("Context7 Live Docs + DevTools Training")
-                            hint: qsTr("Auto-fetches up-to-date framework & DevTools documentation via Context7 API when needed.")
+                            label: qsTr("Context7 Auto Docs")
+                            ToolTip.text: qsTr("Sends a short technical question to Context7 when enabled.")
+                            hint: qsTr("Fetches current docs when a supported library is named. DevTools guidance stays available either way.")
+                        }
+
+                        BrutalSwitch {
+                            id: autoGuideSwitch
+                            Layout.fillWidth: true
+                            label: qsTr("Auto-Guide to Study Studio on Subject Help")
+                            hint: qsTr("When you ask Blu for help in a subject, open a study draft for review before saving.")
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text { text: qsTr("External Study Guides Folder (.md)"); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12 }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: backend.bluStudyExportDir
+                                    color: win.inkPrimary
+                                    font.family: win.monoFont
+                                    font.pixelSize: 11
+                                    elide: Text.ElideMiddle
+                                }
+                                BrutalButton { text: qsTr("Choose"); implicitHeight: 28; onClicked: backend.pickBluStudyExportDir() }
+                                BrutalButton { text: qsTr("Open"); flat: true; implicitHeight: 28; onClicked: backend.openLocalPath(backend.bluStudyExportDir) }
+                            }
                         }
 
                         BrutalSlider {
@@ -844,8 +1051,8 @@ Popup {
                                     delegate: BrutalButton {
                                         required property int modelData
                                         text: modelData + " min"
-                                        active: backend.defaultSnoozeMinutes === modelData
-                                        onClicked: backend.defaultSnoozeMinutes = modelData
+                                        active: modal.draftDefaultSnooze === modelData
+                                        onClicked: modal.draftDefaultSnooze = modelData
                                     }
                                 }
                             }
@@ -920,12 +1127,13 @@ Popup {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                 }
+                BrutalButton { text: qsTr("Show welcome"); flat: true; onClicked: modal.requestShowWelcome() }
                 BrutalButton { text: qsTr("Cancel"); flat: true; onClicked: modal.requestClose() }
                 AccentButton {
-                    text: qsTr("Save Settings")
+                    text: qsTr("Done")
                     onClicked: {
                         modal.saveAllSettings();
-                        modal.requestClose();
+                        if (modal.secretsSaved()) modal.requestClose();
                     }
                 }
             }

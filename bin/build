@@ -23,17 +23,17 @@ find_qmake6() {
 if ! QMAKE="$(find_qmake6)"; then
     echo "Error: Qt 6 qmake (qmake6 / qmake-qt6) not found." >&2
     echo "Install Qt 6 dev packages first:" >&2
-    echo "  Arch/Omarchy : sudo pacman -S --needed base-devel qt6-base qt6-declarative qt6-webengine" >&2
-    echo "  Ubuntu/Debian: sudo apt install build-essential qt6-base-dev qt6-declarative-dev qt6-webengine-dev qt6-pdf-dev" >&2
-    echo "  Fedora       : sudo dnf install gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebengine-devel" >&2
+    echo "  Arch/Omarchy : sudo pacman -S --needed base-devel qt6-base qt6-declarative qt6-webengine libsecret" >&2
+    echo "  Ubuntu/Debian: sudo apt install build-essential qt6-base-dev qt6-declarative-dev qt6-pdf-dev qt6-webengine-dev libsecret-tools" >&2
+    echo "  Fedora       : sudo dnf install gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebengine-devel libsecret" >&2
     exit 1
 fi
 
 JOBS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 if ! "$QMAKE" "$ROOT/sapphire.pro"; then
-    echo "Error: qmake failed (missing Qt 6 modules such as declarative/webengine/pdfquick)." >&2
-    echo "Ensure qt6-declarative + qt6-webengine (and qt6-pdf-dev on Debian/Ubuntu) are installed." >&2
+    echo "Error: qmake failed (missing Qt 6 modules such as declarative, WebEngine Quick, or PDF Quick)." >&2
+    echo "Ensure Qt 6 declarative, WebEngine, and PDF development packages are installed." >&2
     exit 1
 fi
 

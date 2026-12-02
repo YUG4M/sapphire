@@ -1,5 +1,7 @@
 <RCC>
     <qresource prefix="/">
+        <file>attendance-extract.js</file>
+        <file>MoodleBrowser.qml</file>
         <file alias="Main.qml">Main.qml</file>
         <file alias="AccentButton.qml">AccentButton.qml</file>
         <file alias="BrutalButton.qml">BrutalButton.qml</file>
@@ -8,6 +10,7 @@
         <file alias="BrutalSlider.qml">BrutalSlider.qml</file>
         <file alias="BrutalSwitch.qml">BrutalSwitch.qml</file>
         <file alias="NavIcon.qml">NavIcon.qml</file>
+        <file>BluStatusBadge.qml</file>
         <file alias="BluOrb.qml">BluOrb.qml</file>
         <file alias="BluDrawer.qml">BluDrawer.qml</file>
         <file alias="BluPane.qml">BluPane.qml</file>

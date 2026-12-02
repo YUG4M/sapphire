@@ -1,457 +1,403 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtWebEngine
 
 Item {
     id: root
-    property string activePortal: "moodle" // "moodle", "gmail", "classroom", "drive", "docs", "timetable"
-    property bool webLoaded: false
-    property bool popupOpen: false
-    property bool pendingAttendanceSync: false
-    readonly property string moodleAttendanceUrl: backend.moodleAttendanceUrl || "https://lms.sicsr.ac.in/mod/attendance/view.php?mode=2&sesscourses=all&id=10139&view=5"
+
+    property bool moodleBrowserActive: false
+    property bool moodleBrowserVisible: false
+    property bool openAttendanceWhenLoaded: false
+    property string pendingMoodleUrl: ""
+    property string moodleUrlDraft: backend.moodleUrl || ""
+    property string feedUrlDraft: backend.moodleFeedUrl || ""
+    property string portalSetupMessage: ""
+
+    function connectionState(key) {
+        var states = backend.connectionStates || {};
+        return states[key] || {};
+    }
+
+    function connectionSummary(key) {
+        var info = connectionState(key);
+        var parts = [];
+        if (info.state)
+            parts.push(String(info.state));
+        if (info.lastSuccess)
+            parts.push(qsTr("Last success: %1").arg(String(info.lastSuccess)));
+        else
+            parts.push(qsTr("No successful sync yet"));
+        if (info.itemCount !== undefined && info.itemCount >= 0)
+            parts.push(qsTr("%1 items").arg(info.itemCount));
+        if (info.message)
+            parts.push(String(info.message));
+        return parts.join(" · ");
+    }
+
+    function syncLabel(key) {
+        if (key === "classroom") return qsTr("Sync Classroom");
+        if (key === "calendar") return qsTr("Sync Calendar");
+        if (key === "drive") return qsTr("Sync Drive");
+        if (key === "gmail") return qsTr("Sync Gmail");
+        return qsTr("Official sync");
+    }
+
+    function syncConfigured(key) {
+        if (key === "moodle") return backend.moodleTokenConfigured;
+        if (key === "classroom" || key === "calendar" || key === "drive" || key === "gmail")
+            return backend.googleConnected;
+        return true;
+    }
+
+    function connectHint(key) {
+        if (syncConfigured(key)) return "";
+        return qsTr("Connect in Settings to enable API sync.");
+    }
+
+    function saveAndOpenMoodle() {
+        var candidate = String(moodleUrlDraft || "").trim();
+        if (candidate.indexOf("://") < 0)
+            candidate = "https://" + candidate;
+        if (!/^https:\/\/[^\s/?#]+(?:[/?#]|$)/i.test(candidate) || candidate.indexOf("@") !== -1) {
+            portalSetupMessage = qsTr("Enter a valid HTTPS Moodle site URL.");
+            return;
+        }
+        backend.moodleUrl = candidate;
+        moodleUrlDraft = candidate;
+        portalSetupMessage = "";
+        root.openService("moodle", candidate);
+    }
+
+    function syncFeed() {
+        var candidate = String(feedUrlDraft || "").trim();
+        if (!/^https?:\/\/[^\s]+$/i.test(candidate)) {
+            portalSetupMessage = qsTr("Paste the full Moodle calendar feed URL.");
+            return;
+        }
+        backend.moodleFeedUrl = candidate;
+        backend.syncMoodleFeed();
+    }
 
     function openService(key, overrideUrl) {
-        activePortal = key;
-        var target = (overrideUrl && overrideUrl.length > 0) ? overrideUrl : urlForKey(key);
-        webLoaded = true;
-        if (webView && target.length > 0)
-            webView.url = target;
-    }
-
-    function syncAttendanceFromMoodle() {
-        var cur = webView ? webView.url.toString() : "";
-        if (webLoaded && cur.indexOf("mod/attendance/view.php") !== -1) {
-            extractMoodleAttendanceFromPage(false);
-        } else {
-            pendingAttendanceSync = true;
-            openService("moodle", moodleAttendanceUrl);
-        }
-    }
-
-    function isMoodleAttendanceUrl(u) {
-        return u.indexOf("mod/attendance/view.php") !== -1;
-    }
-
-    function extractMoodleAttendanceFromPage(silent) {
-        if (!webView || !root.webLoaded)
-            return;
-        var u = webView.url.toString();
-        if (u.indexOf("login") !== -1) {
-            if (!silent)
-                backend.importMoodleAttendanceJson(JSON.stringify({ needsLogin: true, rows: [] }));
-            return;
-        }
-        var js = "(function(){"
-            + "var rows=[];"
-            + "function txt(el){ return el ? (el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim() : ''; }"
-            + "var tables=document.querySelectorAll('table.generaltable, table.attlist, table');"
-            + "for(var t=0; t<tables.length; t++){"
-            + "  var tbl=tables[t];"
-            + "  var headers=[];"
-            + "  tbl.querySelectorAll('thead th, tr:first-child th').forEach(function(th){ headers.push(txt(th).toLowerCase()); });"
-            + "  var bodyRows=tbl.querySelectorAll('tbody tr');"
-            + "  if(!bodyRows || bodyRows.length===0) bodyRows=tbl.querySelectorAll('tr');"
-            + "  for(var i=0; i<bodyRows.length; i++){"
-            + "    var cells=bodyRows[i].querySelectorAll('td');"
-            + "    if(!cells || cells.length<2) continue;"
-            + "    var vals=[]; for(var c=0; c<cells.length; c++) vals.push(txt(cells[c]));"
-            + "    var courseText=''; var pct=-1; var attended=-1; var total=-1; var pts=''; var cUrl='';"
-            + "    var link=bodyRows[i].querySelector('a[href]');"
-            + "    if(link){ cUrl=link.href||''; }"
-            + "    for(var c=0; c<vals.length; c++){"
-            + "      var h=headers[c]||''; var v=vals[c];"
-            + "      if(c===0 || h.indexOf('course')!==-1 || h.indexOf('subject')!==-1 || h.indexOf('description')!==-1){"
-            + "        if(!courseText && v.length>2 && !/^[\\d.%\\/\\s]+$/.test(v)) courseText=v;"
-            + "      }"
-            + "      var ratio=v.match(/(\\d+)\\s*\\/\\s*(\\d+)/);"
-            + "      if(ratio && (h.indexOf('point')!==-1 || h.indexOf('session')!==-1 || h.indexOf('mark')!==-1 || attended<0)){"
-            + "        attended=parseFloat(ratio[1]); total=parseFloat(ratio[2]); pts=v;"
-            + "      }"
-            + "      var pm=v.match(/(\\d+(?:\\.\\d+)?)\\s*%/);"
-            + "      if(pm){ pct=parseFloat(pm[1]); }"
-            + "    }"
-            + "    if(!courseText && link) courseText=txt(link);"
-            + "    if(!courseText) continue;"
-            + "    if(courseText.toLowerCase()==='total' || courseText.toLowerCase()==='all courses') continue;"
-            + "    if(pct<0 && attended>=0 && total>0) pct=(100.0*attended/total);"
-            + "    if(pct<0 && total<=0) continue;"
-            + "    rows.push({courseName:courseText, attended:attended, total:total, percent:pct, pointsText:pts, courseUrl:cUrl});"
-            + "  }"
-            + "}"
-            + "return JSON.stringify({needsLogin:false, url:window.location.href, rows:rows});"
-            + "})()";
-        webView.runJavaScript(js, function(res) {
-            if (res) backend.importMoodleAttendanceJson(res);
-        });
-    }
-
-    function urlForKey(key) {
-        if (key === "moodle") return backend.moodleUrl || "https://lms.sicsr.ac.in/my/";
-        if (key === "gmail") return backend.mailUrl || "https://mail.google.com/mail/u/0/#inbox";
-        if (key === "classroom") return backend.classroomUrl || "https://classroom.google.com";
-        if (key === "drive") return backend.driveUrl || "https://drive.google.com";
-        if (key === "docs") return backend.docsUrl || "https://docs.google.com";
-        if (key === "timetable") return "http://time-table.sicsr.ac.in";
-        return backend.moodleUrl || "https://lms.sicsr.ac.in/my/";
-    }
-
-    function labelForKey(key) {
-        if (key === "classroom") return qsTr("Classroom ▾");
-        if (key === "drive") return qsTr("Drive ▾");
-        if (key === "docs") return qsTr("Docs ▾");
-        if (key === "timetable") return qsTr("SICSR TT ▾");
-        return qsTr("More ▾");
-    }
-
-    function isGmailInboxUrl(u) {
-        return u.indexOf("mail.google.com/mail") !== -1 && u.indexOf("accounts.google.com") === -1;
-    }
-
-    function isMoodleUrl(u) {
-        return u.indexOf("lms.sicsr") !== -1 || u.indexOf("moodle") !== -1;
-    }
-
-    function extractGmailFromPage(silent) {
-        if (!webView || !root.webLoaded)
-            return;
-        var js = "(function(){"
-            + "var emails=[]; var seen={};"
-            + "function txt(el){ return el ? (el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim() : ''; }"
-            + "var rows=document.querySelectorAll('tr.zA');"
-            + "if(!rows || rows.length===0) rows=document.querySelectorAll('div[role=\"main\"] [role=\"row\"]');"
-            + "for(var i=0; i<rows.length && emails.length<20; i++){"
-            + "  var r=rows[i];"
-            + "  var senderEl=r.querySelector('.yX .yW span[email], .yX .yW .yP, .yX .yW .zF, .yP, .zF, [data-hovercard-id]');"
-            + "  var sender=txt(senderEl) || (senderEl ? (senderEl.getAttribute('name')||senderEl.getAttribute('email')||'') : '');"
-            + "  var subjEl=r.querySelector('.bog, .y6 span[id], .bqe, [data-thread-id]');"
-            + "  var subject=txt(subjEl);"
-            + "  var snipEl=r.querySelector('.y2');"
-            + "  var snippet=txt(snipEl).replace(/^\\s*[\\-–—]\\s*/, '');"
-            + "  var dateEl=r.querySelector('.xW span[title], .xW span, td.xW');"
-            + "  var dateLabel=txt(dateEl) || (dateEl ? (dateEl.getAttribute('title')||'') : '');"
-            + "  var unread=(r.className && r.className.indexOf('zE')!==-1) || !!r.querySelector('.zF');"
-            + "  var tidEl=r.querySelector('[data-legacy-thread-id], [data-thread-id]');"
-            + "  var tid=tidEl ? (tidEl.getAttribute('data-legacy-thread-id') || tidEl.getAttribute('data-thread-id') || '') : '';"
-            + "  tid=tid.replace(/^#thread-[a-z]:/, '');"
-            + "  var tUrl=tid ? ('https://mail.google.com/mail/u/0/#inbox/' + tid) : window.location.href;"
-            + "  if(!subject && !sender) continue;"
-            + "  var k=(sender+'|'+subject).toLowerCase();"
-            + "  if(seen[k]) continue; seen[k]=1;"
-            + "  emails.push({sender:sender||'Unknown', subject:subject||'(No subject)', snippet:snippet, dateLabel:dateLabel, unread:unread, threadUrl:tUrl});"
-            + "}"
-            + "return JSON.stringify({emails:emails});"
-            + "})()";
-        webView.runJavaScript(js, function(res) {
-            if (!res) return;
-            var count = backend.importGmailScrapedJson(res);
-            if (!silent && count === 0) backend.clearFeedback();
-        });
-    }
-
-    function syncMoodleFromPage() {
-        if (!webView || !root.webLoaded)
-            return;
-        var js = "(function(){"
-            + "var courses=[]; var seenC={};"
-            + "document.querySelectorAll('a[href*=\"course/view.php\"]').forEach(function(a){"
-            + "  var name=(a.innerText||a.textContent||'').trim().replace(/\\s+/g,' ');"
-            + "  if(name.length>2 && !seenC[a.href]){ seenC[a.href]=1; courses.push({name:name, url:a.href}); }"
-            + "});"
-            + "var events=[]; var seenE={};"
-            + "document.querySelectorAll('[data-region=\"event-item\"], .event, .timeline-event-list-item').forEach(function(el){"
-            + "  var link=el.querySelector('a[href*=\"mod/\"], a[href*=\"calendar\"]');"
-            + "  var title=link ? (link.innerText||'').trim() : (el.innerText||'').split('\\n')[0].trim();"
-            + "  var cEl=el.querySelector('.course-name, small, .text-muted');"
-            + "  var cName=cEl ? (cEl.innerText||'').trim() : '';"
-            + "  var tEl=el.querySelector('time[datetime], [data-timestamp]');"
-            + "  var dueIso=tEl ? (tEl.getAttribute('datetime')||'') : '';"
-            + "  var dEl=el.querySelector('.date, time, small');"
-            + "  var dueText=dEl ? (dEl.innerText||'').trim() : '';"
-            + "  var href=link ? link.href : '';"
-            + "  if(title && !seenE[title+href]){ seenE[title+href]=1; events.push({title:title, courseName:cName, dueIso:dueIso, dueText:dueText, url:href}); }"
-            + "});"
-            + "return JSON.stringify({courses:courses, events:events});"
-            + "})()";
-        webView.runJavaScript(js, function(res) {
-            if (res) backend.importMoodleScrapedJson(res);
-        });
-    }
-
-    Timer {
-        id: autoExtractTimer
-        interval: 2200
-        repeat: false
-        onTriggered: {
-            var u = webView.url.toString();
-            if (root.pendingAttendanceSync) {
-                root.pendingAttendanceSync = false;
-                root.extractMoodleAttendanceFromPage(false);
-                return;
+        var target = overrideUrl && overrideUrl.length > 0 ? overrideUrl : (key === "moodle" ? (backend.moodleUrl || backend.moodleSiteUrl) : "");
+        if (key === "moodle") {
+            moodleBrowserVisible = true;
+            moodleBrowserActive = true;
+            openAttendanceWhenLoaded = false;
+            pendingMoodleUrl = target;
+            if (moodleLoader.item) {
+                moodleLoader.item.openMoodle(target);
+                pendingMoodleUrl = "";
             }
-            if (!backend.autoExtractPortal) return;
-            if (root.isGmailInboxUrl(u)) root.extractGmailFromPage(true);
-            else if (root.isMoodleAttendanceUrl(u) && u.indexOf("login") === -1) root.extractMoodleAttendanceFromPage(true);
-            else if (root.isMoodleUrl(u) && u.indexOf("login") === -1) root.syncMoodleFromPage();
+            return;
+        }
+
+        var serviceUrls = {
+            gmail: backend.mailUrl,
+            classroom: backend.classroomUrl,
+            drive: backend.driveUrl,
+            docs: backend.docsUrl,
+            calendar: "https://calendar.google.com"
+        };
+        backend.openExternalUrl(target.length > 0 ? target : (serviceUrls[key] || ""));
+    }
+
+    // Kept for existing Main.qml callers. This opens the saved attendance page
+    // in Moodle and previews its rows after that page finishes loading.
+    function syncAttendanceFromMoodle() {
+        moodleBrowserVisible = true;
+        moodleBrowserActive = true;
+        pendingMoodleUrl = "";
+        openAttendanceWhenLoaded = true;
+        if (moodleLoader.item) {
+            moodleLoader.item.openAttendancePage();
+            openAttendanceWhenLoaded = false;
         }
     }
 
-    WebEngineProfile {
-        id: persistentProfile
-        storageName: "sapphire"
-        persistentStoragePath: backend.webEngineProfilePath
-        cachePath: backend.webEngineProfilePath + "/cache"
-        persistentCookiesPolicy: WebEngineProfile.ForcePersistentCookies
-        httpUserAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    // Token/API sync remains an optional richer path.
+    function syncMoodleOfficial() {
+        backend.syncMoodleOfficial();
+    }
+
+    function returnToLinks() {
+        moodleBrowserVisible = false;
+        openAttendanceWhenLoaded = false;
+        pendingMoodleUrl = "";
     }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 0
+        anchors.margins: win.uiPad
+        spacing: 16
 
-        Rectangle {
+        RowLayout {
             Layout.fillWidth: true
-            height: 50
-            color: win.bgBase
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.ruleColor }
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: win.uiPad
-                anchors.rightMargin: win.uiPad
-                spacing: 8
-
-                BrutalButton { text: qsTr("Moodle"); active: root.activePortal === "moodle"; implicitHeight: 32; onClicked: root.openService("moodle") }
-                BrutalButton { text: qsTr("Gmail"); active: root.activePortal === "gmail"; implicitHeight: 32; onClicked: root.openService("gmail") }
-
-                BrutalButton {
-                    id: morePortalsBtn
-                    text: root.labelForKey(root.activePortal)
-                    active: root.activePortal !== "moodle" && root.activePortal !== "gmail"
-                    implicitHeight: 32
-                    onClicked: moreMenu.open()
-                    Menu {
-                        id: moreMenu
-                        y: morePortalsBtn.height + 4
-                        width: 190
-                        background: Rectangle { color: win.bgCard; border.width: 1; border.color: win.ruleStrong; radius: 8 }
-                        MenuItem { text: qsTr("Google Classroom"); onTriggered: root.openService("classroom") }
-                        MenuItem { text: qsTr("Google Drive"); onTriggered: root.openService("drive") }
-                        MenuItem { text: qsTr("Google Docs"); onTriggered: root.openService("docs") }
-                        MenuItem { text: qsTr("SICSR Timetable"); onTriggered: root.openService("timetable") }
-                    }
+            spacing: 10
+            BluOrb { orbSize: 30; mood: backend.googleConnected ? "happy" : "idle" }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+                Text { text: qsTr("Portal"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 22; font.weight: Font.DemiBold }
+                Text {
+                    text: qsTr("Moodle opens here. Google services open in your browser.")
+                    color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 12
+                    wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
-
-                BrutalButton { text: "←"; flat: true; implicitWidth: 30; implicitHeight: 30; leftPadding: 0; rightPadding: 0; enabled: webView.canGoBack; onClicked: webView.goBack() }
-                BrutalButton {
-                    text: "↻"
-                    flat: true
-                    implicitWidth: 30
-                    implicitHeight: 30
-                    leftPadding: 0
-                    rightPadding: 0
-                    onClicked: {
-                        root.webLoaded = true;
-                        var cur = webView.url.toString();
-                        if (cur.length === 0 || cur === "about:blank") webView.url = root.urlForKey(root.activePortal);
-                        else webView.reload();
-                    }
-                }
-
-                BrutalField {
-                    id: urlBar
-                    Layout.fillWidth: true
-                    implicitHeight: 32
-                    text: root.webLoaded ? webView.url.toString() : root.urlForKey(root.activePortal)
-                    placeholderText: "https://..."
-                    onAccepted: {
-                        root.webLoaded = true;
-                        var u = text.trim();
-                        if (u.indexOf("://") === -1) u = "https://" + u;
-                        webView.url = u;
-                    }
-                }
-
-                AccentButton {
-                    visible: root.activePortal === "gmail" || root.isGmailInboxUrl(webView.url.toString())
-                    text: qsTr("Sync Mail")
-                    implicitHeight: 32
-                    onClicked: root.extractGmailFromPage(false)
-                }
-
-                AccentButton {
-                    visible: root.activePortal === "moodle" || root.isMoodleUrl(webView.url.toString())
-                    text: qsTr("Sync Attendance")
-                    implicitHeight: 32
-                    onClicked: root.syncAttendanceFromMoodle()
-                }
-
-                BrutalButton {
-                    visible: root.activePortal === "moodle" || root.isMoodleUrl(webView.url.toString())
-                    text: qsTr("Sync Moodle")
-                    implicitHeight: 32
-                    onClicked: root.syncMoodleFromPage()
-                }
-
-                BrutalButton {
-                    text: "↗"
-                    flat: true
-                    implicitWidth: 30
-                    implicitHeight: 30
-                    leftPadding: 0
-                    rightPadding: 0
-                    onClicked: {
-                        var cur = webView.url.toString();
-                        backend.openExternalUrl((cur && cur !== "about:blank") ? cur : root.urlForKey(root.activePortal));
-                    }
-                }
+            }
+            BrutalButton {
+                visible: !root.moodleBrowserVisible
+                text: qsTr("Connect accounts")
+                flat: true
+                onClicked: { win.settingsSection = "auth"; win.portalsVisible = true; }
+            }
+            BrutalButton {
+                visible: root.moodleBrowserVisible
+                text: qsTr("← Links")
+                flat: true
+                onClicked: root.returnToLinks()
             }
         }
 
-        Rectangle {
-            Layout.fillWidth: true
-            height: 2
-            color: win.bgBase
-            Rectangle {
-                visible: webView.loading
-                height: 2
-                width: parent.width * (webView.loadProgress / 100.0)
-                color: win.activeAccent
-                Behavior on width { NumberAnimation { duration: 120 } }
-            }
-        }
-
-        Item {
+        ScrollView {
+            id: serviceScroll
+            visible: !root.moodleBrowserVisible
             Layout.fillWidth: true
             Layout.fillHeight: true
+            contentWidth: availableWidth
+            contentHeight: servicesGrid.implicitHeight
+            clip: true
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
-            WebEngineView {
-                id: webView
-                anchors.fill: parent
-                profile: persistentProfile
-                visible: root.webLoaded
-                settings.javascriptEnabled: true
-                settings.localStorageEnabled: true
-                settings.allowRunningInsecureContent: true
-                settings.javascriptCanOpenWindows: true
-                settings.javascriptCanAccessClipboard: true
-                settings.focusOnNavigationEnabled: true
+            GridLayout {
+                id: servicesGrid
+                objectName: "portalServicesGrid"
+                width: serviceScroll.availableWidth
+                columns: width >= 900 ? 2 : 1
+                columnSpacing: 24
+                rowSpacing: 24
 
-                onUrlChanged: {
-                    var u = url.toString();
-                    if (u && u !== "about:blank") urlBar.text = u;
-                }
-
-                onLoadingChanged: function(loadRequest) {
-                    if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
-                        var u = webView.url.toString();
-                        if (root.isGmailInboxUrl(u) || (root.isMoodleUrl(u) && u.indexOf("login") === -1))
-                            autoExtractTimer.restart();
-                    }
-                }
-
-                onNewWindowRequested: function(request) {
-                    if (request.destination === WebEngineView.NewWindowInDialog
-                        || request.destination === WebEngineView.NewWindowInTab
-                        || request.destination === WebEngineView.NewWindowInBackgroundTab) {
-                        root.popupOpen = true;
-                        request.openIn(popupView);
-                    } else {
-                        webView.url = request.requestedUrl;
-                    }
-                }
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 28
-                visible: root.popupOpen
-                color: win.bgBase
-                border.width: 1
-                border.color: win.activeAccent
-                radius: 10
-                z: 20
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 0
-                    Item {
-                        Layout.fillWidth: true
-                        height: 40
-                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.ruleColor }
+                Rectangle {
+                    visible: !root.moodleBrowserVisible && !backend.moodleUrl
+                    Layout.fillWidth: true
+                    Layout.columnSpan: servicesGrid.columns
+                    implicitHeight: setupCard.implicitHeight + 32
+                    radius: win.uiRadius
+                    color: win.bgCard
+                    border.width: 1
+                    border.color: win.ruleColor
+                    ColumnLayout {
+                        id: setupCard
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 6
+                        Text { text: qsTr("Set up Moodle"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 12; font.weight: Font.Medium }
                         RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 14
-                            Text { text: qsTr("Sign In"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Item { Layout.fillWidth: true }
-                            BrutalButton { text: qsTr("Close"); implicitHeight: 26; onClicked: { root.popupOpen = false; popupView.url = "about:blank"; } }
+                            Layout.fillWidth: true
+                            spacing: 8
+                            BrutalField {
+                                id: moodleUrlField
+                                Layout.fillWidth: true
+                                text: root.moodleUrlDraft
+                                placeholderText: qsTr("https://moodle.yourcollege.edu")
+                                onTextEdited: root.moodleUrlDraft = text
+                                onAccepted: root.saveAndOpenMoodle()
+                            }
+                            AccentButton { text: qsTr("Save & Open"); onClicked: root.saveAndOpenMoodle() }
                         }
-                    }
-                    WebEngineView {
-                        id: popupView
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        profile: persistentProfile
-                        settings.javascriptEnabled: true
-                        settings.localStorageEnabled: true
-                        settings.javascriptCanOpenWindows: true
-                        onWindowCloseRequested: { root.popupOpen = false; popupView.url = "about:blank"; }
+                        Text { visible: root.portalSetupMessage.length > 0; text: root.portalSetupMessage; color: win.inkDanger; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     }
                 }
-            }
 
-            ScrollView {
-                id: portalWelcomeScroll
-                anchors.fill: parent
-                visible: !root.webLoaded
-                contentWidth: availableWidth
-                clip: true
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: servicesGrid.columns
+                    implicitHeight: attendanceCard.implicitHeight + 24
+                    radius: win.uiRadius
+                    color: win.bgCard
+                    border.width: 1
+                    border.color: win.ruleColor
+                    ColumnLayout {
+                        id: attendanceCard
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 5
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: qsTr("SICSR Moodle attendance"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 12; font.weight: Font.Medium; Layout.fillWidth: true }
+                            BrutalButton { text: qsTr("Review SICSR attendance"); flat: true; onClicked: root.syncAttendanceFromMoodle() }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("Browser-assisted import works without a token. Review and apply rows before attendance changes.")
+                            color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap
+                        }
+                        Text { text: root.connectionSummary("attendance"); color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    }
+                }
 
-                Item {
-                    width: portalWelcomeScroll.availableWidth
-                    height: Math.max(portalWelcomeScroll.height, portalCardRect.height + 48)
 
-                    Rectangle {
-                        id: portalCardRect
-                        anchors.centerIn: parent
-                        width: Math.min(500, parent.width - 48)
-                        height: portalCardCol.implicitHeight + 56
-                        radius: 12
-                        color: win.bgCard
+                Repeater {
+                    model: [
+                        { title: qsTr("Moodle"), detail: qsTr("Open your college LMS inside Sapphire"), key: "moodle", url: backend.moodleUrl, sync: "moodle" },
+                        { title: qsTr("Google Classroom"), detail: qsTr("Classes and coursework"), key: "classroom", url: backend.classroomUrl, sync: "classroom" },
+                        { title: qsTr("Google Calendar"), detail: qsTr("Your college schedule"), key: "calendar", url: "https://calendar.google.com", sync: "calendar" },
+                        { title: qsTr("Google Drive"), detail: qsTr("Course files and papers"), key: "drive", url: backend.driveUrl, sync: "drive" },
+                        { title: qsTr("Gmail"), detail: qsTr("Course and college mail"), key: "gmail", url: backend.mailUrl, sync: "gmail" },
+                        { title: qsTr("Google Docs"), detail: qsTr("Notes and shared documents"), key: "docs", url: backend.docsUrl, sync: "" }
+                    ]
+
+                    delegate: Rectangle {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        objectName: "portalServiceCard"
+                        Layout.alignment: Qt.AlignTop
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (servicesGrid.width - (servicesGrid.columns - 1) * servicesGrid.columnSpacing) / servicesGrid.columns
+                        implicitHeight: serviceCard.implicitHeight + 48
+                        radius: win.uiRadius
+                        color: cardHover.hovered ? win.bgCardHover : win.bgCard
                         border.width: 1
                         border.color: win.ruleColor
-
                         ColumnLayout {
-                            id: portalCardCol
-                            anchors.centerIn: parent
-                            width: parent.width - 56
-                            spacing: 14
-
-                            Text { text: qsTr("College Portal"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 18; font.weight: Font.Bold }
-                            Text {
+                            id: serviceCard
+                            objectName: "portalServiceContent"
+                            anchors.fill: parent
+                            anchors.margins: 24
+                            spacing: 16
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                color: win.inkSecondary
-                                font.family: win.uiFont
-                                font.pixelSize: 13
-                                lineHeight: 1.45
-                                text: qsTr("Sign in once with your college Google account. Session cookies stay saved across Moodle, Gmail, Classroom, Drive, and Docs.")
+                                spacing: 6
+                                Text { text: modelData.title; color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 14; font.weight: Font.DemiBold; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Text { text: modelData.detail; color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
+                            ColumnLayout {
+                                visible: modelData.sync !== ""
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Text { visible: modelData.sync !== ""; text: root.connectionSummary(modelData.key); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Text { visible: text.length > 0; text: root.connectHint(modelData.key); color: win.inkSecondary; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             }
                             Flow {
                                 Layout.fillWidth: true
-                                Layout.topMargin: 4
+                                Layout.minimumWidth: 0
                                 spacing: 8
-                                AccentButton { text: qsTr("Moodle"); onClicked: root.openService("moodle") }
-                                BrutalButton { text: qsTr("Gmail"); onClicked: root.openService("gmail") }
-                                BrutalButton { text: qsTr("Classroom"); onClicked: root.openService("classroom") }
-                                BrutalButton { text: qsTr("Drive"); onClicked: root.openService("drive") }
+                                BrutalButton {
+                                    text: modelData.key === "moodle" ? qsTr("Open") : qsTr("Open in browser")
+                                    flat: false
+                                    enabled: modelData.key === "moodle" || modelData.url.length > 0
+                                    onClicked: root.openService(modelData.key)
+                                }
+                                BrutalButton {
+                                    visible: modelData.sync !== ""
+                                    text: root.syncLabel(modelData.key)
+                                    flat: false
+                                    enabled: !backend.busy && root.syncConfigured(modelData.key)
+                                    onClicked: {
+                                        if (modelData.sync === "moodle") root.syncMoodleOfficial();
+                                        else if (modelData.sync === "classroom") backend.syncGoogleClassroom();
+                                        else if (modelData.sync === "calendar") backend.syncGoogleCalendar();
+                                        else if (modelData.sync === "drive") backend.syncGoogleDrive();
+                                        else if (modelData.sync === "gmail") backend.syncGmail();
+                                    }
+                                }
                             }
+                        }
+                        HoverHandler { id: cardHover }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: feedCard.implicitHeight + 24
+                    radius: win.uiRadius
+                    color: win.bgCard
+                    border.width: 1
+                    border.color: win.ruleColor
+                    ColumnLayout {
+                        id: feedCard
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 6
+                        Text { text: qsTr("Moodle calendar feed · calendar events only"); Layout.fillWidth: true; wrapMode: Text.Wrap; color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 12; font.weight: Font.Medium }
+                        BrutalField { Layout.fillWidth: true; text: root.feedUrlDraft; placeholderText: qsTr("Paste Moodle .ics feed URL"); onTextEdited: root.feedUrlDraft = text }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            BrutalButton { text: qsTr("Sync feed"); flat: true; enabled: !backend.busy && root.feedUrlDraft.length > 0; onClicked: root.syncFeed() }
+                            BrutalButton { text: qsTr("Import .ics"); flat: true; onClicked: backend.pickAndImportIcs() }
+                        }
+                        Text { text: root.connectionSummary("feed"); color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        Text { visible: root.portalSetupMessage.length > 0; text: root.portalSetupMessage; color: win.inkDanger; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    }
+                }
+
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: helpCard.implicitHeight + 24
+                    radius: win.uiRadius
+                    color: win.bgElevated
+                    border.width: 1
+                    border.color: win.ruleColor
+                    ColumnLayout {
+                        id: helpCard
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 4
+                        Text { text: qsTr("Use the route your college allows"); Layout.fillWidth: true; wrapMode: Text.Wrap; color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 12; font.weight: Font.Medium }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("No Moodle token? Sign in in the embedded browser and import attendance manually. iCal and .ics imports only add calendar events.")
+                            color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: !root.moodleBrowserVisible
+                    Layout.fillWidth: true
+                    Layout.columnSpan: servicesGrid.columns
+                    implicitHeight: feedbackCard.implicitHeight + 32
+                    radius: win.uiRadius
+                    color: win.bgCard
+                    border.width: 1
+                    border.color: win.ruleColor
+                    ColumnLayout {
+                        id: feedbackCard
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 10
+                        Text { text: qsTr("Sync status"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 12; font.weight: Font.Medium }
+                        Text {
+                            Layout.fillWidth: true
+                            text: backend.errorMessage.length > 0 ? backend.errorMessage
+                                  : (backend.statusMessage.length > 0 ? backend.statusMessage : qsTr("Connect accounts in Settings to enable optional API sync."))
+                            color: backend.errorMessage.length > 0 ? win.inkDanger : win.inkMuted
+                            font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap
                         }
                     }
                 }
             }
         }
+
+        Loader {
+            id: moodleLoader
+            visible: root.moodleBrowserVisible
+            active: root.moodleBrowserActive
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            source: "MoodleBrowser.qml"
+            onLoaded: {
+                if (root.openAttendanceWhenLoaded) {
+                    item.openAttendancePage();
+                    root.openAttendanceWhenLoaded = false;
+                } else if (root.pendingMoodleUrl.length > 0 || backend.moodleUrl.length > 0) {
+                    item.openMoodle(root.pendingMoodleUrl || backend.moodleUrl);
+                    root.pendingMoodleUrl = "";
+                }
+            }
+        }
+
     }
 }

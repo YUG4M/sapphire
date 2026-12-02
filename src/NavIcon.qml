@@ -2,7 +2,7 @@ import QtQuick
 
 Canvas {
     id: icon
-    property string name: "gist" // "gist" | "timetable" | "courses" | "study" | "portal" | "profile" | "search" | "blu"
+    property string name: "gist" // "gist" | "timetable" | "courses" | "study" | "links" | "portal" | "profile" | "search" | "blu"
     property color iconColor: "#A2A2AC"
     property real strokeWidth: 1.5
 
@@ -78,7 +78,7 @@ Canvas {
             ctx.moveTo(8.3, 3.7);
             ctx.lineTo(11.3, 6.7);
             ctx.stroke();
-        } else if (name === "portal") {
+        } else if (name === "portal" || name === "links") {
             ctx.beginPath();
             ctx.ellipse(2, 2, 11, 11);
             ctx.moveTo(2, 7.5);

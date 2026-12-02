@@ -35,6 +35,35 @@ int printJsonResult(const QJsonObject &obj, int code) {
     return code;
 }
 
+int failCli(const QString &msg, bool json, int code = 1) {
+    if (json)
+        return printJsonResult({{"ok", false}, {"error", msg}}, code);
+    writeStderr(msg);
+    return code;
+}
+
+QString extractSubcommand(const QStringList &args) {
+    for (int i = 1; i < args.size(); ++i) {
+        const QString &a = args.at(i);
+        if (a == "--help" || a == "-h" || a == "--version" || a == "-v")
+            return a;
+        if (!a.startsWith('-'))
+            return a;
+    }
+    return {};
+}
+
+QString resolveCourseId(const Backend &backend, const QString &query) {
+    for (const auto &v : backend.courses()) {
+        const QVariantMap m = v.toMap();
+        if (m.value("id").toString() == query
+            || m.value("code").toString().compare(query, Qt::CaseInsensitive) == 0) {
+            return m.value("id").toString();
+        }
+    }
+    return {};
+}
+
 void printHelp() {
     writeStdout(
         "sapphire — keyboard-first college cockpit\n\n"
@@ -44,10 +73,14 @@ void printHelp() {
         "  sapphire attendance [--json]        Show attendance margins per course\n"
         "  sapphire study-stats [--json]       Show daily goal, streak, syllabus & flashcard stats\n"
         "  sapphire alarms [--json]            Show configured study/class alarms\n"
+        "  sapphire batches [--json]           List cached/live SICSR division batch codes\n"
         "  sapphire check [--json]             Check data file, overdue tasks, and attendance\n"
         "  sapphire add-task --title T [--course C] [--due YYYY-MM-DD] [--kind K] [--json]\n"
+        "  sapphire done-task <id> [--json]    Toggle completion for a task id\n"
+        "  sapphire mark-attendance <course> <present|absent> [--json]\n"
         "  sapphire sync-sicsr [--batch CODE] [--json]  Sync weekly schedule from time-table.sicsr.ac.in\n"
         "  sapphire import-ics <file.ics> [--json]\n"
+        "  sapphire import <in.json> [--json]  Restore semester backup from JSON\n"
         "  sapphire export <out.json> [--json]\n"
         "  sapphire notify [--minutes N] [--json]\n"
         "  sapphire skill install [--json]     Install the Sapphire agent skill\n");
@@ -55,12 +88,13 @@ void printHelp() {
 }  // namespace
 
 bool Cli::isHeadlessCommand(const QStringList &args) {
-    if (args.size() < 2)
+    const QString cmd = extractSubcommand(args);
+    if (cmd.isEmpty())
         return false;
-    const QString cmd = args.at(1);
     static const QStringList headless = {
-        "today", "attendance", "study-stats", "alarms", "check", "add-task",
-        "sync-sicsr", "import-ics", "export", "notify", "skill",
+        "today", "attendance", "study-stats", "alarms", "batches", "check",
+        "add-task", "done-task", "mark-attendance", "sync-sicsr",
+        "import-ics", "import", "export", "notify", "skill",
         "--help", "-h", "--version", "-v"
     };
     return headless.contains(cmd);
@@ -73,10 +107,9 @@ int Cli::run(int argc, char *argv[], const QString &dataDir) {
     app.setApplicationVersion("0.2.0");
 
     const QStringList args = app.arguments();
-    if (args.size() < 2)
+    const QString cmd = extractSubcommand(args);
+    if (cmd.isEmpty())
         return 0;
-
-    const QString cmd = args.at(1);
     const bool json = args.contains("--json");
 
     if (cmd == "--help" || cmd == "-h") {
@@ -84,7 +117,7 @@ int Cli::run(int argc, char *argv[], const QString &dataDir) {
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
-        writeStdout("sapphire 0.2.0");
+        writeStdout(QStringLiteral("sapphire %1").arg(Backend::version()));
         return 0;
     }
 
@@ -229,29 +262,65 @@ int Cli::run(int argc, char *argv[], const QString &dataDir) {
         return 0;
     }
 
+    if (cmd == "batches") {
+        QVariantList opts = backend.sicsrAvailableBatches();
+        if (opts.isEmpty()) {
+            QEventLoop loop;
+            bool timedOut = false;
+            QObject::connect(&backend, &Backend::busyChanged, &loop, [&]() {
+                if (!backend.busy())
+                    loop.quit();
+            });
+            QTimer::singleShot(15000, &loop, [&]() {
+                timedOut = true;
+                loop.quit();
+            });
+            backend.fetchSicsrBatches();
+            if (backend.busy())
+                loop.exec();
+            if (timedOut && backend.busy())
+                return failCli("Timed out after 15s fetching SICSR batches.", json);
+            if (!backend.errorMessage().isEmpty())
+                return failCli(backend.errorMessage(), json);
+            opts = backend.sicsrAvailableBatches();
+        }
+        if (json) {
+            return printJsonResult({
+                {"ok", true},
+                {"selected", QJsonArray::fromStringList(backend.sicsrBatches())},
+                {"batches", QJsonArray::fromVariantList(opts)}
+            }, 0);
+        }
+        for (const auto &v : opts) {
+            const QVariantMap m = v.toMap();
+            writeStdout(QStringLiteral("  %1  %2").arg(m.value("code").toString(), m.value("label").toString()));
+        }
+        return 0;
+    }
+
     if (cmd == "sync-sicsr") {
         const QString batchArg = argValue(args, "--batch");
         if (!batchArg.isEmpty())
             backend.setSicsrBatches(batchArg.split(',', Qt::SkipEmptyParts));
-        if (backend.sicsrBatches().isEmpty()) {
-            writeStderr("No SICSR batch configured. Pass --batch <CODE> or select one in Portals.");
-            return 1;
-        }
+        if (backend.sicsrBatches().isEmpty())
+            return failCli("No SICSR batch configured. Pass --batch <CODE> or select one in Portals.", json);
         QEventLoop loop;
+        bool timedOut = false;
         QObject::connect(&backend, &Backend::busyChanged, &loop, [&]() {
             if (!backend.busy())
                 loop.quit();
         });
-        QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+        QTimer::singleShot(20000, &loop, [&]() {
+            timedOut = true;
+            loop.quit();
+        });
         backend.syncSicsrTimetable();
         if (backend.busy())
             loop.exec();
-        if (!backend.errorMessage().isEmpty()) {
-            writeStderr(backend.errorMessage());
-            if (json)
-                return printJsonResult({{"ok", false}, {"error", backend.errorMessage()}}, 1);
-            return 1;
-        }
+        if (timedOut && backend.busy())
+            return failCli("Timed out after 20s waiting for SICSR timetable.", json);
+        if (!backend.errorMessage().isEmpty())
+            return failCli(backend.errorMessage(), json);
         if (json)
             return printJsonResult({{"ok", true}, {"status", backend.statusMessage()}}, 0);
         writeStdout(backend.statusMessage());
@@ -282,59 +351,82 @@ int Cli::run(int argc, char *argv[], const QString &dataDir) {
 
     if (cmd == "add-task") {
         const QString title = argValue(args, "--title");
-        if (title.isEmpty()) {
-            writeStderr("Missing --title");
-            return 1;
-        }
+        if (title.isEmpty())
+            return failCli("Missing --title", json);
         const QString courseArg = argValue(args, "--course");
-        QString courseId;
-        for (const auto &v : backend.courses()) {
-            const QVariantMap m = v.toMap();
-            if (m.value("id").toString() == courseArg
-                || m.value("code").toString().compare(courseArg, Qt::CaseInsensitive) == 0) {
-                courseId = m.value("id").toString();
-                break;
-            }
-        }
+        const QString courseId = courseArg.isEmpty() ? QString() : resolveCourseId(backend, courseArg);
         const QString due = argValue(args, "--due");
         const QString kind = argValue(args, "--kind");
         const QString id = backend.addTask(courseId, title, kind, due);
-        if (id.isEmpty()) {
-            writeStderr(backend.errorMessage());
-            return 1;
-        }
+        if (id.isEmpty())
+            return failCli(backend.errorMessage(), json);
         if (json)
             return printJsonResult({{"ok", true}, {"id", id}, {"title", title}}, 0);
         writeStdout("Added task " + id);
         return 0;
     }
 
+    if (cmd == "done-task") {
+        const int cmdIdx = args.indexOf(cmd);
+        const QString taskId = (cmdIdx >= 0 && cmdIdx + 1 < args.size()) ? args.at(cmdIdx + 1) : QString();
+        if (taskId.isEmpty() || taskId.startsWith('-'))
+            return failCli("Usage: sapphire done-task <id> [--json]", json);
+        if (!backend.toggleTask(taskId))
+            return failCli("Task not found: " + taskId, json);
+        if (json)
+            return printJsonResult({{"ok", true}, {"id", taskId}}, 0);
+        writeStdout("Toggled task " + taskId);
+        return 0;
+    }
+
+    if (cmd == "mark-attendance") {
+        const int cmdIdx = args.indexOf(cmd);
+        const QString courseArg = (cmdIdx >= 0 && cmdIdx + 1 < args.size()) ? args.at(cmdIdx + 1) : QString();
+        const QString stateArg = (cmdIdx >= 0 && cmdIdx + 2 < args.size()) ? args.at(cmdIdx + 2).toLower() : QString();
+        if (courseArg.isEmpty() || (stateArg != "present" && stateArg != "absent"))
+            return failCli("Usage: sapphire mark-attendance <course> <present|absent> [--json]", json);
+        const QString courseId = resolveCourseId(backend, courseArg);
+        if (courseId.isEmpty() || !backend.markAttendance(courseId, stateArg == "present"))
+            return failCli("Course not found: " + courseArg, json);
+        if (json)
+            return printJsonResult({{"ok", true}, {"course", courseArg}, {"present", stateArg == "present"}, {"overallAttendance", backend.overallAttendance()}}, 0);
+        writeStdout(backend.statusMessage());
+        return 0;
+    }
+
     if (cmd == "import-ics") {
-        if (args.size() < 3) {
-            writeStderr("Usage: sapphire import-ics <file.ics> [--json]");
-            return 1;
-        }
-        const QString file = args.at(2);
-        if (!backend.importIcsFromFile(file)) {
-            writeStderr(backend.errorMessage());
-            return 1;
-        }
+        const int cmdIdx = args.indexOf(cmd);
+        const QString file = (cmdIdx >= 0 && cmdIdx + 1 < args.size()) ? args.at(cmdIdx + 1) : QString();
+        if (file.isEmpty() || file.startsWith('-'))
+            return failCli("Usage: sapphire import-ics <file.ics> [--json]", json);
+        if (!backend.importIcsFromFile(file))
+            return failCli(backend.errorMessage(), json);
         if (json)
             return printJsonResult({{"ok", true}, {"status", backend.statusMessage()}}, 0);
         writeStdout(backend.statusMessage());
         return 0;
     }
 
+    if (cmd == "import") {
+        const int cmdIdx = args.indexOf(cmd);
+        const QString inPath = (cmdIdx >= 0 && cmdIdx + 1 < args.size()) ? args.at(cmdIdx + 1) : QString();
+        if (inPath.isEmpty() || inPath.startsWith('-'))
+            return failCli("Usage: sapphire import <in.json> [--json]", json);
+        if (!backend.importDataFromFile(inPath))
+            return failCli(backend.errorMessage(), json);
+        if (json)
+            return printJsonResult({{"ok", true}, {"path", inPath}}, 0);
+        writeStdout(backend.statusMessage());
+        return 0;
+    }
+
     if (cmd == "export") {
-        if (args.size() < 3) {
-            writeStderr("Usage: sapphire export <out.json> [--json]");
-            return 1;
-        }
-        const QString out = args.at(2);
-        if (!backend.exportDataToFile(out)) {
-            writeStderr(backend.errorMessage());
-            return 1;
-        }
+        const int cmdIdx = args.indexOf(cmd);
+        const QString out = (cmdIdx >= 0 && cmdIdx + 1 < args.size()) ? args.at(cmdIdx + 1) : QString();
+        if (out.isEmpty() || out.startsWith('-'))
+            return failCli("Usage: sapphire export <out.json> [--json]", json);
+        if (!backend.exportDataToFile(out))
+            return failCli(backend.errorMessage(), json);
         if (json)
             return printJsonResult({{"ok", true}, {"path", out}}, 0);
         writeStdout("Exported to " + out);
@@ -344,19 +436,14 @@ int Cli::run(int argc, char *argv[], const QString &dataDir) {
     if (cmd == "notify") {
         const QString minStr = argValue(args, "--minutes");
         const int mins = minStr.isEmpty() ? -1 : minStr.toInt();
-        const int sent = backend.checkAndNotify(mins);
-        if (!backend.errorMessage().isEmpty()) {
-            writeStderr(backend.errorMessage());
-            if (json)
-                return printJsonResult({{"ok", false}, {"sent", sent}, {"error", backend.errorMessage()}}, 1);
-            return 1;
-        }
+        const int sent = backend.checkAndNotify(mins, true);
+        if (!backend.errorMessage().isEmpty())
+            return failCli(backend.errorMessage(), json);
         if (json)
             return printJsonResult({{"ok", true}, {"sent", sent}}, 0);
         writeStdout(QStringLiteral("Sent %1 notifications.").arg(sent));
         return 0;
     }
 
-    writeStderr("Unknown command: " + cmd);
-    return 1;
+    return failCli("Unknown command: " + cmd, json);
 }

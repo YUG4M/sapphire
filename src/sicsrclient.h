@@ -28,9 +28,13 @@ public:
         QString courseTitle;
         QString courseCode;
         QString instructor;
+        QString semester;
         int dayOfWeek = 1;
         bool isExam = false;
     };
+
+    static QString extractSemesterTag(const QString &text);
+    static int semesterSortRank(const QString &semester);
 
     static QVector<BatchOption> parseBatchOptionsFromHtml(const QString &html);
     static QVector<MrbsEntry> parseReportCsv(const QString &csvText);

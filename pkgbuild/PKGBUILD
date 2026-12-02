@@ -1,10 +1,10 @@
 pkgname=sapphire
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Keyboard-first college cockpit for timetables, attendance, syllabus, flashcards, PDF notes, alarms, and Moodle/Google portals'
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'qt6-webengine' 'xdg-desktop-portal' 'libnotify')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'qt6-webengine' 'libsecret' 'xdg-desktop-portal' 'libnotify')
 makedepends=('gcc' 'make')
 source=()
 sha256sums=()

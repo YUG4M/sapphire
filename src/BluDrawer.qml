@@ -16,9 +16,21 @@ Popup {
     enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 130 } }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 100 } }
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    Overlay.modal: Rectangle { color: win.bgVoid; opacity: 0.68 }
 
     signal openFullBluTab()
     signal syncMoodleAttendance()
+    signal openStudyNote(string noteId, string courseId, string externalPath)
+    property string selectedCourseId: ""
+
+    function courseLabel() {
+        var id = backend.bluActiveCourseId;
+        if (!id) return qsTr("All Courses");
+        var courses = backend.courses || [];
+        for (var i = 0; i < courses.length; i++)
+            if (courses[i].id === id) return courses[i].code + " · " + courses[i].name;
+        return qsTr("Selected course");
+    }
 
     onOpened: {
         chatField.forceActiveFocus();
@@ -33,7 +45,7 @@ Popup {
     }
 
     background: Rectangle {
-        color: "#070709"
+        color: win.bgCard
         border.color: win.ruleStrong
         border.width: 1
         radius: 12
@@ -46,7 +58,7 @@ Popup {
         // Header
         Rectangle {
             Layout.fillWidth: true
-            height: 62
+            height: 78
             color: win.bgVoid
             radius: 12
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 12; color: win.bgVoid }
@@ -65,8 +77,11 @@ Popup {
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 1
+                    Layout.minimumWidth: 0
+                    spacing: 4
                     Text {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                         text: qsTr("Blu · Course Mentor")
                         color: win.inkPrimary
                         font.family: win.uiFont
@@ -74,17 +89,24 @@ Popup {
                         font.weight: Font.DemiBold
                     }
                     Text {
-                        text: backend.bluBusy ? qsTr("Thinking through your courses...") : qsTr("Attendance, syllabus, notes & schedule")
-                        color: backend.bluBusy ? "#7DD3FC" : win.inkMuted
+                        text: drawer.courseLabel()
+                        color: win.inkSecondary
                         font.family: win.uiFont
                         font.pixelSize: 11
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
+                    BluStatusBadge {
+                        text: backend.bluBusy ? qsTr("Thinking…") : backend.bluConnectionStatus
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: Math.max(80, drawer.width - 220)
+                    }
                 }
 
                 BrutalButton {
-                    text: qsTr("Studio ↗")
+                    text: (backend.bluDrafts || []).length > 0
+                          ? qsTr("Review drafts (%1)").arg((backend.bluDrafts || []).length)
+                          : qsTr("Open Blu")
                     flat: true
                     implicitHeight: 28
                     onClicked: {
@@ -133,7 +155,7 @@ Popup {
                     onClicked: backend.pickBluAttachment()
                 }
                 BrutalButton {
-                    text: qsTr("Sync Attendance")
+                    text: qsTr("Sync Moodle")
                     implicitHeight: 28
                     onClicked: {
                         drawer.close();
@@ -144,7 +166,7 @@ Popup {
                     text: qsTr("Summarize Courses")
                     enabled: !backend.bluBusy
                     implicitHeight: 28
-                    onClicked: backend.summarizeCourseworkWithBlu("")
+                    onClicked: backend.summarizeCourseworkWithBlu(drawer.selectedCourseId)
                 }
                 BrutalButton {
                     text: qsTr("Optimize Schedule")
@@ -195,7 +217,7 @@ Popup {
                     font.family: win.uiFont
                     font.pixelSize: 12
                     lineHeight: 1.45
-                    text: qsTr("I read your Moodle attendance, SICSR timetable, syllabus units, Markdown notes, PDFs, and Gmail notices. Ask me to explain topics, quiz you, or optimize your study day.")
+                    text: qsTr("I can use your synced coursework, timetable, attendance when your Moodle site allows it, notes, PDFs, and college mail. Ask me to explain topics, quiz you, or plan your study day.")
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -203,6 +225,7 @@ Popup {
                     spacing: 6
                     Repeater {
                         model: [
+                            qsTr("Make study notes for my weakest course"),
                             qsTr("Which classes can I safely skip vs must attend?"),
                             qsTr("Summarize my pending coursework and exam priorities."),
                             qsTr("Build a realistic study plan for today's free slots.")
@@ -212,7 +235,7 @@ Popup {
                             Layout.fillWidth: true
                             text: modelData
                             enabled: !backend.bluBusy
-                            onClicked: backend.askBlu(modelData, "")
+                            onClicked: backend.askBlu(modelData, drawer.selectedCourseId)
                         }
                     }
                 }
@@ -237,7 +260,7 @@ Popup {
                     radius: 10
                     color: isUser ? win.bgCardHover : win.bgCard
                     border.width: 1
-                    border.color: isUser ? win.ruleStrong : (modelData.isError ? win.inkDanger : "#1F3447")
+                                border.color: isUser ? win.ruleStrong : (modelData.isError ? win.inkDanger : win.ruleColor)
 
                     ColumnLayout {
                         id: msgCol
@@ -249,7 +272,7 @@ Popup {
                             Layout.fillWidth: true
                             Text {
                                 text: isUser ? qsTr("You") : qsTr("Blu")
-                                color: isUser ? win.inkSecondary : "#7DD3FC"
+                                color: isUser ? win.inkSecondary : win.activeAccent
                                 font.family: win.uiFont
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
@@ -309,6 +332,58 @@ Popup {
                             font.pixelSize: 13
                             lineHeight: 1.4
                         }
+                        Flow {
+                            visible: !isUser && !modelData.isError && !modelData.isDraftNotice && (modelData.text || "").length > 0
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Text {
+                                visible: !!(modelData.noteId && modelData.noteId.length > 0)
+                                text: qsTr("Open in Study Studio ↗")
+                                color: win.activeAccent
+                                font.family: win.uiFont
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                TapHandler {
+                                    onTapped: {
+                                        drawer.close();
+                                        drawer.openStudyNote(modelData.noteId, modelData.courseId, modelData.externalPath || "");
+                                    }
+                                }
+                            }
+                            Text {
+                                visible: !!(modelData.externalPath && modelData.externalPath.length > 0)
+                                text: qsTr("Open .md")
+                                color: win.inkSafe
+                                font.family: win.uiFont
+                                font.pixelSize: 11
+                                TapHandler { onTapped: backend.openLocalPath(modelData.externalPath) }
+                            }
+                            Text {
+                                visible: !(modelData.noteId && modelData.noteId.length > 0)
+                                text: qsTr("Save as Note")
+                                color: win.inkMuted
+                                font.family: win.uiFont
+                                font.pixelSize: 11
+                                TapHandler {
+                                    onTapped: {
+                                        var messageCourseId = modelData.courseId;
+                                        var nid = backend.saveBluResponseAsNote(messageCourseId, "", modelData.text);
+                                        if (nid.length > 0) {
+                                            drawer.close();
+                                            drawer.openStudyNote(nid, messageCourseId, "");
+                                        }
+                                    }
+                                }
+                            }
+                            Text {
+                                visible: !(modelData.externalPath && modelData.externalPath.length > 0)
+                                text: qsTr("Save .md File")
+                                color: win.inkMuted
+                                font.family: win.uiFont
+                                font.pixelSize: 11
+                                TapHandler { onTapped: backend.exportStudyGuideFile(modelData.courseId, modelData.noteTitle || "", modelData.text, true) }
+                            }
+                        }
                     }
                 }
             }
@@ -327,7 +402,8 @@ Popup {
                     anchors.margins: 8
                     visible: drawerDropArea.containsDrag
                     radius: 10
-                    color: "#D9050506"
+                    color: win.bgVoid
+                    opacity: 0.86
                     border.width: 2
                     border.color: win.activeAccent
                     Text {
@@ -416,7 +492,7 @@ Popup {
                     placeholderText: qsTr("Ask Blu about courses, screenshots, DevTools bugs...")
                     onAccepted: {
                         if ((text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy) {
-                            backend.askBlu(text.trim(), "");
+                            backend.askBlu(text.trim(), drawer.selectedCourseId);
                             text = "";
                         }
                     }
@@ -426,7 +502,7 @@ Popup {
                     text: backend.bluBusy ? qsTr("...") : qsTr("Ask")
                     enabled: (chatField.text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy
                     onClicked: {
-                        backend.askBlu(chatField.text.trim(), "");
+                        backend.askBlu(chatField.text.trim(), drawer.selectedCourseId);
                         chatField.text = "";
                     }
                 }

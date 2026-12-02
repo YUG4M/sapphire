@@ -105,7 +105,7 @@ QVector<SicsrClient::BatchOption> SicsrClient::parseBatchOptionsFromHtml(const Q
 
     const QString block = selectMatch.captured(1);
     const QRegularExpression optRe(
-        R"(<option\s+value=["']([^"']+)["'][^>]*>([^<]+)</option>)",
+        R"(<option\b[^>]*\bvalue=["']([^"']+)["'][^>]*>([^<]+)</option>)",
         QRegularExpression::CaseInsensitiveOption);
     auto it = optRe.globalMatch(block);
     while (it.hasNext()) {
@@ -222,10 +222,45 @@ QVector<SicsrClient::MrbsEntry> SicsrClient::parseReportCsv(const QString &csvTe
         entry.dayOfWeek = start.date().dayOfWeek();
         entry.isExam = entry.typeLabel.compare("EXAM", Qt::CaseInsensitive) == 0
                        || entry.briefDescription.contains(QRegularExpression("\\bEXAM\\b", QRegularExpression::CaseInsensitiveOption));
+        entry.semester = extractSemesterTag(entry.briefDescription);
         parseBriefDescription(entry.briefDescription, &entry.courseTitle, &entry.courseCode, &entry.instructor);
         out.append(entry);
     }
     return out;
+}
+
+QString SicsrClient::extractSemesterTag(const QString &text) {
+    static const QRegularExpression semRe(
+        R"(\bSem(?:ester)?\s*[:\-]?\s*(VIII|VII|VI|IV|V|III|II|I|[1-8])\b)",
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = semRe.match(text);
+    if (!m.hasMatch())
+        return {};
+    const QString token = m.captured(1).toUpper();
+    static const QHash<QString, QString> numToRoman = {
+        {"1", "I"}, {"2", "II"}, {"3", "III"}, {"4", "IV"},
+        {"5", "V"}, {"6", "VI"}, {"7", "VII"}, {"8", "VIII"}
+    };
+    const QString roman = numToRoman.value(token, token);
+    return QStringLiteral("Sem ") + roman;
+}
+
+int SicsrClient::semesterSortRank(const QString &semester) {
+    const QString clean = semester.trimmed().toUpper();
+    if (clean.isEmpty())
+        return 99;
+    static const QHash<QString, int> ranks = {
+        {"SEM I", 1}, {"SEM II", 2}, {"SEM III", 3}, {"SEM IV", 4},
+        {"SEM V", 5}, {"SEM VI", 6}, {"SEM VII", 7}, {"SEM VIII", 8},
+        {"I", 1}, {"II", 2}, {"III", 3}, {"IV", 4},
+        {"V", 5}, {"VI", 6}, {"VII", 7}, {"VIII", 8}
+    };
+    if (ranks.contains(clean))
+        return ranks.value(clean);
+    const QString parsed = extractSemesterTag(clean).toUpper();
+    if (!parsed.isEmpty() && ranks.contains(parsed))
+        return ranks.value(parsed);
+    return 50;
 }
 
 void SicsrClient::fetchBatchOptions(
@@ -236,8 +271,9 @@ void SicsrClient::fetchBatchOptions(
     QNetworkReply *reply = nam->get(req);
     QObject::connect(reply, &QNetworkReply::finished, context, [reply, cb = std::move(callback)] {
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            cb({}, reply->errorString());
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || (statusCode >= 400 && statusCode > 0)) {
+            cb({}, statusCode > 0 ? QStringLiteral("HTTP %1: %2").arg(statusCode).arg(reply->errorString()) : reply->errorString());
             return;
         }
         const QVector<BatchOption> opts = parseBatchOptionsFromHtml(QString::fromUtf8(reply->readAll()));
@@ -279,8 +315,9 @@ void SicsrClient::fetchWeekTimetable(
     QNetworkReply *reply = nam->get(req);
     QObject::connect(reply, &QNetworkReply::finished, context, [reply, cb = std::move(callback)] {
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            cb({}, reply->errorString());
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || (statusCode >= 400 && statusCode > 0)) {
+            cb({}, statusCode > 0 ? QStringLiteral("HTTP %1: %2").arg(statusCode).arg(reply->errorString()) : reply->errorString());
             return;
         }
         const QString csv = QString::fromUtf8(reply->readAll());

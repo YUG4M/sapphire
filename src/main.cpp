@@ -1,6 +1,7 @@
 // sapphire — keyboard-first college cockpit for Omarchy.
 
 #include <QCoreApplication>
+#include <QtWebEngineQuick>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
@@ -12,7 +13,6 @@
 #include <QStandardPaths>
 #include <QStringList>
 #include <QUrl>
-#include <QtWebEngineQuick>
 
 #include "backend.h"
 #include "cli.h"
@@ -32,7 +32,7 @@ int main(int argc, char *argv[]) {
     QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
     app.setApplicationName("sapphire");
-    app.setApplicationVersion("0.2.0");
+    app.setApplicationVersion(Backend::version());
 
     // Matches the window to sapphire.desktop, so Hyprland and the launcher pick
     // up the installed icon and window rules.
@@ -70,17 +70,19 @@ int main(int argc, char *argv[]) {
         return 1;
 
     if (auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first())) {
-        auto wasFullscreen = std::make_shared<bool>(false);
+        auto prevStates = std::make_shared<Qt::WindowStates>(Qt::WindowNoState);
         auto inTakeover = std::make_shared<bool>(false);
         QObject::connect(&backend, &Backend::alarmTakeoverRequested, win,
-                         [win, &backend, wasFullscreen, inTakeover](bool active) {
+                         [win, &backend, prevStates, inTakeover](bool active) {
             if (active) {
                 if (!backend.alarmTakeoverEnabled())
                     return;
                 if (!*inTakeover) {
-                    *wasFullscreen = (win->windowState() & Qt::WindowFullScreen) != 0;
+                    *prevStates = win->windowStates();
                     *inTakeover = true;
                 }
+                if (win->windowStates() & Qt::WindowMinimized)
+                    win->setWindowStates(win->windowStates() & ~Qt::WindowMinimized);
                 win->show();
                 win->showFullScreen();
                 win->raise();
@@ -95,8 +97,11 @@ int main(int argc, char *argv[]) {
                 }
             } else if (*inTakeover) {
                 *inTakeover = false;
-                if (!*wasFullscreen && (win->windowState() & Qt::WindowFullScreen))
+                if (!(*prevStates & Qt::WindowFullScreen) && (win->windowStates() & Qt::WindowFullScreen)) {
                     win->showNormal();
+                    if (*prevStates & Qt::WindowMaximized)
+                        win->showMaximized();
+                }
             }
         });
     }

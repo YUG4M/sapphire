@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 ComboBox {
     id: control
-    implicitHeight: 34
+    implicitHeight: 32
     font.family: win.uiFont
     font.pixelSize: 12
 
@@ -12,7 +12,7 @@ ComboBox {
         required property var model
         required property int index
         width: control.width
-        height: 34
+        height: 32
         highlighted: control.highlightedIndex === index
 
         contentItem: Text {
@@ -23,7 +23,7 @@ ComboBox {
             verticalAlignment: Text.AlignVCenter
         }
         background: Rectangle {
-            radius: 5
+            radius: 6
             color: highlighted ? win.activeAccent : "transparent"
         }
     }
@@ -34,12 +34,12 @@ ComboBox {
         text: "▾"
         color: win.inkSecondary
         font.family: win.uiFont
-        font.pixelSize: 12
+        font.pixelSize: 11
     }
 
     contentItem: Text {
         leftPadding: 12
-        rightPadding: 28
+        rightPadding: 26
         text: control.displayText
         font: control.font
         color: win.inkPrimary
@@ -48,9 +48,9 @@ ComboBox {
     }
 
     background: Rectangle {
-        color: win.bgBase
+        color: win.bgElevated
         border.width: 1
-        border.color: control.pressed || control.popup.visible ? win.activeAccent : win.ruleStrong
+        border.color: control.pressed || control.popup.visible ? win.ruleStrong : win.ruleColor
         radius: 8
     }
 

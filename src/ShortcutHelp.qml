@@ -14,15 +14,16 @@ Popup {
     enter: Transition {}
     exit: Transition {}
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    Overlay.modal: Rectangle { color: "#A8000000" }
 
     signal requestClose()
     onClosed: requestClose()
 
     background: Rectangle {
-        color: win.bgBase
+        color: win.bgCard
         border.color: win.ruleStrong
         border.width: 1
-        radius: 10
+        radius: 12
     }
 
     ColumnLayout {
@@ -68,19 +69,20 @@ Popup {
 
                 Repeater {
                     model: [
-                        { key: "1 – 7", desc: qsTr("Switch Gist, Timetable, Courses, Study, Portal, Blu AI, Profile") },
+                        { key: "1 – 6", desc: qsTr("Switch Gist, Timetable, Courses, Study Studio, Portal, Blu AI") },
+                        { key: "1 – 4 (Flipped)", desc: qsTr("Rate active flashcard (Again, Hard, Good, Easy)") },
                         { key: "B", desc: qsTr("Toggle Blu AI Tutor & Optimizer quick drawer") },
                         { key: "Ctrl+K", desc: qsTr("Open global command palette (jump anywhere)") },
                         { key: "Space", desc: qsTr("Check in next class, toggle task, or flip flashcard") },
                         { key: "N", desc: qsTr("Add task, slot, course, or note for current tab") },
                         { key: "F", desc: qsTr("Start or pause focus study timer") },
-                        { key: "M / E", desc: qsTr("Open Moodle or Gmail inside Sapphire Portal") },
-                        { key: "P", desc: qsTr("Open SICSR sync, portals, goals & alarm settings") },
+                        { key: "M / E", desc: qsTr("Open Moodle or Gmail in system browser") },
+                        { key: "P", desc: qsTr("Open settings (profile, sync, Blu, alarms)") },
                         { key: "W", desc: qsTr("Toggle weekend columns in Timetable") },
                         { key: "J / K", desc: qsTr("Step selection in Courses, Notes, or Flashcards") },
                         { key: "/", desc: qsTr("Search course notes") },
                         { key: "Ctrl+S", desc: qsTr("Save active note & sync Q:/A: flashcards") },
-                        { key: "Ctrl+Z / Shift+Z", desc: qsTr("Undo / Redo") },
+                        { key: "Ctrl+Z / Ctrl+Y", desc: qsTr("Undo / Redo") },
                         { key: "?", desc: qsTr("Toggle this shortcut overlay") },
                         { key: "Q", desc: qsTr("Quit Sapphire") }
                     ]

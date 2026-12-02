@@ -29,4 +29,4 @@ JOBS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n 
 
 "$QMAKE" "$ROOT/tests/sapphire_tests.pro"
 make -j"$JOBS"
-QT_QPA_PLATFORM=offscreen ./sapphire_tests
+QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic ./sapphire_tests "$@"

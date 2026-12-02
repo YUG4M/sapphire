@@ -6,6 +6,9 @@ TEMPLATE = app
 INCLUDEPATH += ../src
 
 HEADERS += \
+    ../src/credentialstore.h \
+    ../src/attendanceparser.h \
+    sapphire_tests.h \
     ../src/alarmplayer.h \
     ../src/backend.h \
     ../src/filepicker.h \
@@ -14,6 +17,10 @@ HEADERS += \
     ../src/translator.h
 
 SOURCES += \
+    ../src/credentialstore.cpp \
+    ../src/attendanceparser.cpp \
+    ../src/backendattendance.cpp \
+    ../src/backendblu.cpp \
     sapphire_tests.cpp \
     ../src/alarmplayer.cpp \
     ../src/backend.cpp \

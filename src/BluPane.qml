@@ -2,17 +2,75 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Dedicated Full Blu AI Tutor, Coursework Summarizer, Moodle Attendance & Schedule Optimizer Workspace
 Item {
     id: root
     signal syncMoodleAttendance()
     signal openCourseDetails(string courseId)
     signal openSettings()
+    signal openStudyNote(string noteId, string courseId, string externalPath)
+    signal closeRequested()
 
     property string selectedCourseId: ""
+    property bool isCompanion: false
+    property bool reviewingDrafts: false
+    property string selectedDraftId: ""
+    property bool draftFieldsLoading: false
+    property bool draftEditsDirty: false
+
+    function findDraft(id) {
+        var drafts = backend.bluDrafts || [];
+        for (var i = 0; i < drafts.length; i++)
+            if (String(drafts[i].id) === String(id)) return drafts[i];
+        return null;
+    }
+
+    function ensureDraftSelection() {
+        var drafts = backend.bluDrafts || [];
+        if (findDraft(root.selectedDraftId)) return;
+        root.saveDraftEdits();
+        root.selectedDraftId = drafts.length > 0 ? String(drafts[0].id) : "";
+    }
+
+    function saveDraftEdits() {
+        if (!root.draftEditsDirty || !root.selectedDraftId) return;
+        var id = root.selectedDraftId;
+        var title = draftTitleField.text;
+        var body = draftBodyField.text;
+        root.draftEditsDirty = false;
+        backend.updateBluDraft(id, title, body);
+    }
+
+    function selectDraft(id) {
+        if (String(id) === root.selectedDraftId) return;
+        root.saveDraftEdits();
+        root.selectedDraftId = String(id);
+    }
+
+    onSelectedDraftIdChanged: {
+        var draft = root.findDraft(root.selectedDraftId);
+        root.draftFieldsLoading = true;
+        draftTitleField.text = draft ? draft.title : "";
+        draftBodyField.text = draft ? draft.body : "";
+        root.draftEditsDirty = false;
+        root.draftFieldsLoading = false;
+    }
+
+    onSelectedCourseIdChanged: {
+        root.saveDraftEdits();
+        Qt.callLater(root.ensureDraftSelection);
+    }
+
+    function courseLabel() {
+        if (root.selectedCourseId.length === 0) return qsTr("all courses");
+        for (var i = 0; i < backend.courses.length; i++) {
+            var c = backend.courses[i];
+            if (c.id === root.selectedCourseId) return c.code + " · " + c.name;
+        }
+        return qsTr("course scoped");
+    }
 
     function courseChoices() {
-        var out = [{ id: "", label: qsTr("All Courses (Full Context)") }];
+        var out = [{ id: "", label: qsTr("All Courses") }];
         for (var i = 0; i < backend.courses.length; i++) {
             var c = backend.courses[i];
             out.push({ id: c.id, label: c.code + " · " + c.name });
@@ -23,273 +81,341 @@ Item {
     Connections {
         target: backend
         function onBluChanged() {
+            root.ensureDraftSelection();
             studioChatList.positionViewAtEnd();
         }
     }
 
-    ColumnLayout {
+    Component.onCompleted: root.ensureDraftSelection()
+
+    // Study workspace: course context stays beside the conversation on wide views.
+    Item {
         anchors.fill: parent
         anchors.margins: win.uiPad
-        spacing: 16
 
-        // Top Blu Mascot Banner + One-Click Intelligence Actions
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: heroRow.implicitHeight + 32
-            radius: 10
-            color: win.bgCard
-            border.width: 1
-            border.color: win.ruleColor
+        ColumnLayout {
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            width: parent.width
+            spacing: 20
 
+            // Top Header
             RowLayout {
-                id: heroRow
-                anchors.fill: parent
-                anchors.margins: 16
-                spacing: 16
+                Layout.fillWidth: true
+                spacing: 10
 
+                // Header orb — larger where eyes show; offline/online mood
                 BluOrb {
-                    orbSize: 44
-                    mood: backend.bluStatusMood
+                    orbSize: 32
+                    mood: backend.bluBusy ? "thinking" : (backend.bluStatusMood.length > 0 ? backend.bluStatusMood : "idle")
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        text: qsTr("Blu")
-                        color: win.inkPrimary
-                        font.family: win.uiFont
-                        font.pixelSize: 16
-                        font.weight: Font.Bold
+                    Layout.minimumWidth: 0
+                    spacing: 6
+                    Text { text: qsTr("Blu AI"); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: root.width < 780 ? 18 : 22; font.weight: Font.DemiBold }
+                    Text { visible: root.width >= 780; text: qsTr("Your course teacher and schedule optimizer"); color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 12 }
+                    BluStatusBadge {
+                        text: backend.bluConnectionStatus
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: Math.max(80, root.width - 2 * win.uiPad - 178)
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                        color: win.inkSecondary
-                        font.family: win.uiFont
-                        font.pixelSize: 12
-                        text: backend.lmsAttendanceLastSynced.length > 0
-                              ? qsTr("%1 courses · %2 notes · %3 docs synced")
-                                    .arg(backend.courses.length).arg(backend.notes.length).arg(backend.documents.length)
-                              : qsTr("Course mentor, coursework brief & schedule optimizer")
+                }
+
+                Item { Layout.fillWidth: true }
+
+                BrutalButton {
+                    visible: backend.bluDrafts.length > 0
+                    text: root.reviewingDrafts ? qsTr("Study context") : qsTr("Review drafts (%1)").arg(backend.bluDrafts.length)
+                    active: root.reviewingDrafts
+                    onClicked: {
+                        if (root.reviewingDrafts) root.saveDraftEdits();
+                        root.reviewingDrafts = !root.reviewingDrafts;
+                        contextScroll.contentItem.contentY = 0;
                     }
                 }
 
                 BrutalButton {
-                    text: qsTr("Caveman")
-                    active: backend.bluCavemanMode
-                    activeBorderColor: win.inkWarn
-                    activeTextColor: win.inkWarn
-                    onClicked: backend.bluCavemanMode = !backend.bluCavemanMode
-                }
-                BrutalButton {
-                    text: qsTr("Sync Attendance")
-                    onClicked: root.syncMoodleAttendance()
-                }
-                BrutalButton {
-                    text: backend.bluBusy ? qsTr("Working...") : qsTr("Summarize Coursework")
-                    enabled: !backend.bluBusy
-                    onClicked: backend.summarizeCourseworkWithBlu(root.selectedCourseId)
-                }
-                AccentButton {
-                    text: backend.bluBusy ? qsTr("Optimizing...") : qsTr("Optimize Schedule")
-                    enabled: !backend.bluBusy
-                    onClicked: backend.optimizeScheduleWithBlu()
+                    text: root.isCompanion ? "›" : "×"
+                    Accessible.name: root.isCompanion ? qsTr("Hide Blu panel") : qsTr("Back to Study Studio")
+                    flat: true
+                    implicitHeight: 28
+                    onClicked: root.closeRequested()
                 }
             }
-        }
 
-        // Main Split: Left (Coursework Brief + Optimized Schedule + LMS Standing) | Right (Interactive Teacher Chat)
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 16
-
-            // LEFT 50%: Coursework Summary + Optimized Schedule + Moodle Standing
-            ScrollView {
+            GridLayout {
+                id: workspaceGrid
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredWidth: 50
-                contentWidth: availableWidth
-                clip: true
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
+                columns: width >= 780 ? 2 : 1
+                columnSpacing: 18
+                rowSpacing: 14
 
-                ColumnLayout {
-                    width: parent.width
-                    spacing: 14
+                ScrollView {
+                    id: contextScroll
+                    Layout.row: 0
+                    Layout.column: 0
+                    Layout.columnSpan: 1
+                    Layout.preferredWidth: workspaceGrid.columns === 2 ? 330 : workspaceGrid.width
+                    Layout.fillWidth: true
+                    Layout.fillHeight: workspaceGrid.columns === 2
+                    Layout.preferredHeight: workspaceGrid.columns === 1 ? (root.reviewingDrafts ? Math.max(180, Math.min(380, workspaceGrid.height * 0.65)) : Math.min(252, contextColumn.implicitHeight + 28)) : -1
+                    clip: true
+                    contentWidth: availableWidth
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                    // Coursework Brief Card
+                    ColumnLayout {
+                        width: contextScroll.availableWidth
+                        spacing: 14
+
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: briefCol.implicitHeight + 32
+                        visible: !root.reviewingDrafts || backend.bluDrafts.length === 0
+                        implicitHeight: contextColumn.implicitHeight + 28
+                        radius: 10
+                        color: win.bgCard
+                        border.width: 1
+                        border.color: "#34495E"
+                        ColumnLayout {
+                            id: contextColumn
+                            anchors.fill: parent
+                            anchors.margins: 14
+                            spacing: 8
+                            Text { text: qsTr("STUDY CONTEXT"); color: win.inkMuted; font.family: win.monoFont; font.pixelSize: 10; font.letterSpacing: 1 }
+                            Text { text: root.courseLabel(); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 16; font.weight: Font.Medium; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                            BrutalDropdown {
+                                Layout.fillWidth: true
+                                implicitHeight: 30
+                                font.pixelSize: 11
+                                model: root.courseChoices()
+                                textRole: "label"
+                                currentIndex: Math.max(0, model.findIndex(function(course) { return course.id === root.selectedCourseId; }))
+                                onActivated: function(idx) { win.selectedCourseId = model[idx].id; }
+                            }
+                            Text { text: qsTr("Your course materials, brief, and study plan stay here while you work with Blu."); color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: width >= 380 ? 4 : 2
+                                columnSpacing: 8
+                                rowSpacing: 8
+                                BrutalButton { Layout.fillWidth: true; Layout.minimumWidth: implicitWidth; Layout.preferredWidth: implicitWidth; implicitHeight: 36; topPadding: 8; bottomPadding: 8; leftPadding: 16; rightPadding: 16; text: qsTr("Caveman"); flat: true; active: backend.bluCavemanMode; activeTextColor: win.inkWarn; onClicked: backend.bluCavemanMode = !backend.bluCavemanMode }
+                                BrutalButton { Layout.fillWidth: true; Layout.minimumWidth: implicitWidth; Layout.preferredWidth: implicitWidth; implicitHeight: 36; topPadding: 8; bottomPadding: 8; leftPadding: 16; rightPadding: 16; text: backend.bluBusy ? qsTr("Working...") : qsTr("Brief"); flat: true; enabled: !backend.bluBusy; onClicked: backend.summarizeCourseworkWithBlu(root.selectedCourseId) }
+                                BrutalButton { Layout.fillWidth: true; Layout.minimumWidth: implicitWidth; Layout.preferredWidth: implicitWidth; implicitHeight: 36; topPadding: 8; bottomPadding: 8; leftPadding: 16; rightPadding: 16; text: backend.bluBusy ? qsTr("Optimizing...") : qsTr("Optimize"); flat: true; enabled: !backend.bluBusy; onClicked: backend.optimizeScheduleWithBlu() }
+                                BrutalButton { visible: backend.bluMessages.length > 0; text: qsTr("Clear"); flat: true; onClicked: backend.clearBluChat() }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: root.reviewingDrafts && backend.bluDrafts.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: draftsColumn.implicitHeight + 24
                         radius: 10
                         color: win.bgCard
                         border.width: 1
                         border.color: win.ruleColor
+                        clip: true
 
                         ColumnLayout {
-                            id: briefCol
+                            id: draftsColumn
                             anchors.fill: parent
-                            anchors.margins: 16
-                            spacing: 10
+                            anchors.margins: 12
+                            spacing: 8
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                Text {
-                                    text: qsTr("Coursework & Exam Brief")
-                                    color: win.inkPrimary
-                                    font.family: win.uiFont
-                                    font.pixelSize: 14
-                                    font.weight: Font.DemiBold
-                                }
+                                Text { text: qsTr("STUDY DRAFTS"); color: win.inkMuted; font.family: win.monoFont; font.pixelSize: 10; font.letterSpacing: 1 }
                                 Item { Layout.fillWidth: true }
-                                BrutalButton {
-                                    text: qsTr("Refresh")
-                                    flat: true
-                                    implicitHeight: 26
-                                    enabled: !backend.bluBusy
-                                    onClicked: backend.summarizeCourseworkWithBlu(root.selectedCourseId)
+                                Text { text: qsTr("Review before saving"); color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 10 }
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: backend.bluDrafts || []
+                                    delegate: BrutalButton {
+                                        required property var modelData
+                                        text: String(modelData.title || qsTr("Untitled draft")).slice(0, 24)
+                                        flat: true
+                                        active: String(modelData.id) === root.selectedDraftId
+                                        implicitHeight: 28
+                                        implicitWidth: Math.min(170, Math.max(96, contentItem.implicitWidth + leftPadding + rightPadding))
+                                        onClicked: root.selectDraft(modelData.id)
+                                    }
                                 }
                             }
 
                             Text {
+                                visible: !!root.findDraft(root.selectedDraftId)
                                 Layout.fillWidth: true
-                                text: backend.bluSummary.length > 0
-                                      ? backend.bluSummary
-                                      : qsTr("No coursework brief generated yet. Click Summarize Coursework to let Blu digest your syllabus units, notes, attached PDFs, deadlines, and attendance margins.")
-                                textFormat: backend.bluSummary.length > 0 ? Text.MarkdownText : Text.PlainText
+                                text: {
+                                    var draft = root.findDraft(root.selectedDraftId);
+                                    if (!draft) return "";
+                                    var course = qsTr("General");
+                                    for (var i = 0; i < backend.courses.length; i++)
+                                        if (backend.courses[i].id === draft.courseId)
+                                            course = backend.courses[i].code + " · " + backend.courses[i].name;
+                                    return course + " · " + (draft.kind || qsTr("Study guide"))
+                                         + (draft.wantsExternalFile ? qsTr(" · includes Markdown export") : "");
+                                }
+                                color: win.inkMuted
+                                font.family: win.uiFont
+                                font.pixelSize: 10
                                 wrapMode: Text.WordWrap
-                                color: backend.bluSummary.length > 0 ? win.inkPrimary : win.inkMuted
+                            }
+
+                            TextField {
+                                id: draftTitleField
+                                Layout.fillWidth: true
+                                visible: !!root.findDraft(root.selectedDraftId)
+                                text: root.findDraft(root.selectedDraftId) ? root.findDraft(root.selectedDraftId).title : ""
+                                color: win.inkPrimary
+                                placeholderText: qsTr("Draft title")
+                                placeholderTextColor: win.inkMuted
+                                font.family: win.uiFont
+                                font.pixelSize: 12
+                                background: Rectangle { color: win.bgBase; radius: 6; border.color: win.ruleStrong }
+                                onTextChanged: if (!root.draftFieldsLoading) root.draftEditsDirty = true
+                            }
+
+                            ScrollView {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 150
+                                visible: !!root.findDraft(root.selectedDraftId)
+                                contentWidth: availableWidth
+                                clip: true
+                                TextArea {
+                                id: draftBodyField
+                                topPadding: 12
+                                bottomPadding: 12
+                                text: root.findDraft(root.selectedDraftId) ? root.findDraft(root.selectedDraftId).body : ""
+                                color: win.inkPrimary
+                                placeholderText: qsTr("Review and edit the study draft…")
+                                placeholderTextColor: win.inkMuted
+                                wrapMode: TextEdit.Wrap
+                                selectByMouse: true
+                                font.family: win.uiFont
+                                font.pixelSize: 12
+                                background: Rectangle { color: win.bgBase; radius: 6; border.color: win.ruleStrong }
+                                onTextChanged: if (!root.draftFieldsLoading) root.draftEditsDirty = true
+                                }
+                            }
+
+                            Flow {
+                                visible: !!root.findDraft(root.selectedDraftId)
+                                Layout.fillWidth: true
+                                spacing: 6
+                                BrutalButton {
+                                    text: root.draftEditsDirty ? qsTr("Save draft edits") : qsTr("Draft saved")
+                                    flat: true
+                                    enabled: root.draftEditsDirty
+                                    onClicked: root.saveDraftEdits()
+                                }
+                                BrutalButton {
+                                    text: qsTr("Apply to Study Studio")
+                                    flat: true
+                                    onClicked: {
+                                        var draftId = root.selectedDraftId;
+                                        root.saveDraftEdits();
+                                        if (backend.applyBluDraft(draftId)) Qt.callLater(root.ensureDraftSelection);
+                                    }
+                                }
+                                BrutalButton {
+                                    text: qsTr("Discard")
+                                    flat: true
+                                    onClicked: {
+                                        var draftId = root.selectedDraftId;
+                                        root.draftEditsDirty = false;
+                                        backend.discardBluDraft(draftId);
+                                        root.ensureDraftSelection();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Brief and schedule expand within their own scrollable context pane.
+                    Rectangle {
+                visible: (!root.reviewingDrafts || backend.bluDrafts.length === 0) && (backend.bluSummary.length > 0 || backend.bluSchedulePlan.length > 0)
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 180
+                radius: 10
+                color: win.bgCard
+                border.width: 1
+                border.color: win.ruleColor
+                clip: true
+
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    contentWidth: availableWidth
+                    clip: true
+
+                    ColumnLayout {
+                        id: planBriefCol
+                        width: parent.width
+                        spacing: 12
+
+                        ColumnLayout {
+                            visible: backend.bluSummary.length > 0
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text { text: qsTr("Coursework Brief"); color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 11; font.weight: Font.Medium }
+                            Text {
+                                Layout.fillWidth: true
+                                text: backend.bluSummary
+                                textFormat: Text.MarkdownText
+                                wrapMode: Text.WordWrap
+                                color: win.inkPrimary
                                 font.family: win.uiFont
                                 font.pixelSize: 13
                                 lineHeight: 1.45
                             }
                         }
-                    }
-
-                    // Optimized Schedule Card
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: planCol.implicitHeight + 32
-                        radius: 10
-                        color: win.bgCard
-                        border.width: 1
-                        border.color: win.ruleColor
 
                         ColumnLayout {
-                            id: planCol
-                            anchors.fill: parent
-                            anchors.margins: 16
-                            spacing: 10
-
+                            visible: backend.bluSchedulePlan.length > 0
+                            Layout.fillWidth: true
+                            spacing: 8
                             RowLayout {
                                 Layout.fillWidth: true
-                                Text {
-                                    text: qsTr("Optimized Study Schedule")
-                                    color: win.inkPrimary
-                                    font.family: win.uiFont
-                                    font.pixelSize: 14
-                                    font.weight: Font.DemiBold
-                                }
-                                Text {
-                                    visible: backend.bluLastOptimized.length > 0
-                                    text: "· " + backend.bluLastOptimized
-                                    color: win.inkMuted
-                                    font.family: win.uiFont
-                                    font.pixelSize: 11
-                                }
+                                Text { text: qsTr("Proposed Schedule"); color: win.inkMuted; font.family: win.uiFont; font.pixelSize: 11; font.weight: Font.Medium }
                                 Item { Layout.fillWidth: true }
-                                AccentButton {
-                                    visible: backend.bluSchedulePlan.length > 0
-                                    text: qsTr("Apply All")
-                                    implicitHeight: 28
-                                    onClicked: backend.applyAllBluScheduleBlocks()
-                                }
+                                BrutalButton { text: qsTr("Apply All"); flat: true; implicitHeight: 24; onClicked: backend.applyAllBluScheduleBlocks() }
                             }
-
-                            Text {
-                                visible: backend.bluSchedulePlan.length === 0
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                color: win.inkMuted
-                                font.family: win.uiFont
-                                font.pixelSize: 13
-                                text: qsTr("Click Optimize Schedule to generate conflict-free study blocks in your open timetable gaps, weighted by attendance risk and upcoming exams.")
-                            }
-
                             Repeater {
                                 model: backend.bluSchedulePlan
-                                delegate: Rectangle {
+                                delegate: ColumnLayout {
                                     required property var modelData
                                     required property int index
                                     Layout.fillWidth: true
-                                    implicitHeight: blkCol.implicitHeight + 20
-                                    radius: 8
-                                    color: win.bgBase
-                                    border.width: 1
-                                    border.color: modelData.priority === "high" ? win.inkDanger : win.ruleColor
-
+                                    spacing: 5
                                     RowLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: 12
-                                        spacing: 12
-
-                                        ColumnLayout {
-                                            Layout.preferredWidth: 88
-                                            spacing: 2
-                                            Text {
-                                                text: modelData.dayLabel || "Today"
-                                                color: win.activeAccent
-                                                font.family: win.uiFont
-                                                font.pixelSize: 12
-                                                font.weight: Font.DemiBold
-                                            }
-                                            Text {
-                                                text: (modelData.startTime || "16:00") + " · " + (modelData.durationMin || 45) + "m"
-                                                color: win.inkSecondary
-                                                font.family: win.monoFont
-                                                font.pixelSize: 10
-                                            }
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Text { Layout.preferredWidth: 78; text: (modelData.dayLabel || qsTr("Today")) + " " + (modelData.startTime || ""); color: win.inkMuted; font.family: win.monoFont; font.pixelSize: 10; elide: Text.ElideRight }
+                                        Text { Layout.fillWidth: true; text: (modelData.courseCode || "STUDY") + " · " + (modelData.title || ""); color: win.inkPrimary; font.family: win.uiFont; font.pixelSize: 11; elide: Text.ElideRight }
+                                    }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        BrutalButton {
+                                            visible: !modelData.applied
+                                            text: qsTr("Start Focus")
+                                            flat: true
+                                            implicitHeight: 24
+                                            onClicked: backend.startFocusForCourse(modelData.courseId || "", modelData.durationMin || 45, "")
                                         }
-
-                                        ColumnLayout {
-                                            id: blkCol
-                                            Layout.fillWidth: true
-                                            spacing: 3
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 6
-                                                Text {
-                                                    text: modelData.courseCode || "STUDY"
-                                                    color: "#7DD3FC"
-                                                    font.family: win.monoFont
-                                                    font.pixelSize: 11
-                                                    font.bold: true
-                                                }
-                                                Text {
-                                                    Layout.fillWidth: true
-                                                    text: modelData.title || ""
-                                                    color: win.inkPrimary
-                                                    font.family: win.uiFont
-                                                    font.pixelSize: 13
-                                                    font.weight: Font.DemiBold
-                                                    elide: Text.ElideRight
-                                                }
-                                            }
-                                            Text {
-                                                Layout.fillWidth: true
-                                                text: modelData.reason || ""
-                                                color: win.inkSecondary
-                                                font.family: win.uiFont
-                                                font.pixelSize: 11
-                                                wrapMode: Text.WordWrap
-                                            }
-                                        }
-
                                         BrutalButton {
                                             text: modelData.applied ? qsTr("Added ✓") : qsTr("Apply")
                                             enabled: !modelData.applied
-                                            implicitHeight: 28
+                                            implicitHeight: 24
                                             onClicked: backend.applyBluScheduleBlock(index)
                                         }
                                     }
@@ -297,468 +423,292 @@ Item {
                             }
                         }
                     }
+                }
+                    }
+                }
+                    }
 
-                    // Course Attendance Standing (Synced from Moodle Source of Truth)
-                    Rectangle {
+                ColumnLayout {
+                    Layout.row: workspaceGrid.columns === 2 ? 0 : 1
+                    Layout.column: workspaceGrid.columns === 2 ? 1 : 0
+                    Layout.columnSpan: 1
+                    Layout.preferredWidth: workspaceGrid.columns === 2 ? Math.max(420, workspaceGrid.width - 348) : workspaceGrid.width
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 12
+
+            // Conversational Message Feed
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                // Greeting / Empty State
+                RowLayout {
+                    visible: backend.bluMessages.length === 0
+                    anchors.top: parent.top
+                    anchors.topMargin: 8
+                    width: parent.width
+                    spacing: 14
+
+                    BluOrb {
+                        Layout.alignment: Qt.AlignTop
+                        orbSize: 24
+                        mood: backend.bluStatusMood
+                    }
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        implicitHeight: attCol.implicitHeight + 32
-                        radius: 10
-                        color: win.bgCard
-                        border.width: 1
-                        border.color: win.ruleColor
+                        spacing: 10
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: win.inkPrimary
+                            font.family: win.uiFont
+                            font.pixelSize: 14
+                            lineHeight: 1.55
+                            text: {
+                                var name = (backend.studentProfile && backend.studentProfile.name)
+                                           ? String(backend.studentProfile.name).split(" ")[0] : "";
+                                var greet = name.length > 0 ? qsTr("Hey %1. ").arg(name) : qsTr("Hey. ");
+                                return greet + backend.nextClassSummary + ". "
+                                     + (backend.overallAttendance < 0 ? "" : qsTr("Recorded session attendance is %1%. ")
+                                        .arg(Number(backend.overallAttendance).toLocaleString(Qt.locale(), 'f', 1)))
+                                     + qsTr("%n pending deadlines.", "", backend.pendingTaskCount);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: win.inkMuted
+                            font.family: win.uiFont
+                            font.pixelSize: 13
+                            text: qsTr("Ask me to plan your week, analyze attendance margins, or quiz you from notes and PDFs.")
+                        }
+                    }
+                }
 
-                        ColumnLayout {
-                            id: attCol
-                            anchors.fill: parent
-                            anchors.margins: 16
-                            spacing: 10
+                ListView {
+                    id: studioChatList
+                    anchors.fill: parent
+                    visible: backend.bluMessages.length > 0
+                    spacing: 16
+                    clip: true
+                    model: backend.bluMessages
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
-                            RowLayout {
+                    delegate: Item {
+                        required property var modelData
+                        readonly property bool isUser: modelData.role === "user"
+                        width: ListView.view.width
+                        implicitHeight: msgRow.implicitHeight + 12
+
+                        RowLayout {
+                            id: msgRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            spacing: 12
+
+                            BluOrb {
+                                visible: !isUser
+                                Layout.alignment: Qt.AlignTop
+                                Layout.topMargin: 2
+                                orbSize: 22
+                                mood: backend.bluStatusMood
+                            }
+
+                            Rectangle {
+                                visible: isUser
+                                Layout.alignment: Qt.AlignTop
+                                Layout.topMargin: 2
+                                width: 22
+                                height: 22
+                                radius: 11
+                                color: win.bgCard
+                                border.width: 1
+                                border.color: win.ruleStrong
+                                Text { anchors.centerIn: parent; text: "Y"; color: win.inkSecondary; font.pixelSize: 10; font.weight: Font.DemiBold }
+                            }
+
+                            ColumnLayout {
                                 Layout.fillWidth: true
+                                spacing: 4
                                 Text {
-                                    text: qsTr("Attendance Watch")
-                                    color: win.inkPrimary
-                                    font.family: win.uiFont
-                                    font.pixelSize: 14
-                                    font.weight: Font.DemiBold
-                                }
-                                Item { Layout.fillWidth: true }
-                                Text {
-                                    text: qsTr("Overall %1%").arg(Number(backend.overallAttendance).toLocaleString(Qt.locale(), 'f', 1))
-                                    color: backend.overallAttendance >= backend.defaultMinAttendance ? win.inkSafe : win.inkDanger
-                                    font.family: win.monoFont
-                                    font.pixelSize: 12
-                                    font.bold: true
-                                }
-                            }
-
-                            Text {
-                                visible: backend.courses.length === 0
-                                text: qsTr("No courses yet. Sync SICSR timetable or Moodle Attendance.")
-                                color: win.inkMuted
-                                font.family: win.uiFont
-                                font.pixelSize: 12
-                            }
-
-                            Repeater {
-                                model: backend.courses
-                                delegate: Rectangle {
-                                    required property var modelData
                                     Layout.fillWidth: true
-                                    height: 44
-                                    radius: 8
-                                    color: win.bgBase
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 12
-                                        anchors.rightMargin: 12
-                                        spacing: 10
-
-                                        Text {
-                                            Layout.preferredWidth: 74
-                                            text: modelData.code
-                                            color: win.inkPrimary
-                                            font.family: win.monoFont
-                                            font.pixelSize: 11
-                                            font.bold: true
-                                        }
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: modelData.name
-                                            color: win.inkSecondary
-                                            font.family: win.uiFont
-                                            font.pixelSize: 12
-                                            elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            text: modelData.status === "danger"
-                                                  ? qsTr("Need %1").arg(modelData.mustAttend)
-                                                  : (modelData.totalClasses > 0 ? qsTr("Skip %1").arg(modelData.safeToSkip) : "0/0")
-                                            color: modelData.status === "danger" ? win.inkDanger : win.inkMuted
-                                            font.family: win.uiFont
-                                            font.pixelSize: 11
-                                        }
-                                        Text {
-                                            Layout.preferredWidth: 48
-                                            horizontalAlignment: Text.AlignRight
-                                            text: Math.round(modelData.attendancePercent) + "%"
-                                            color: modelData.status === "danger" ? win.inkDanger
-                                                 : (modelData.status === "warning" ? win.inkWarn : win.inkSafe)
-                                            font.family: win.monoFont
-                                            font.pixelSize: 12
-                                            font.bold: true
+                                    text: modelData.text || ""
+                                    textFormat: isUser ? Text.PlainText : Text.MarkdownText
+                                    wrapMode: Text.WordWrap
+                                    color: modelData.isError ? win.inkDanger : (isUser ? win.inkPrimary : win.inkPrimary)
+                                    font.family: win.uiFont
+                                    font.pixelSize: modelData.isError ? 12 : 14
+                                    lineHeight: 1.55
+                                }
+                                RowLayout {
+                                    visible: !isUser && !modelData.isError && !modelData.isDraftNotice && (modelData.text || "").length > 0
+                                    spacing: 14
+                                    Text {
+                                        visible: !!(modelData.noteId && modelData.noteId.length > 0)
+                                        text: qsTr("Open in Study Studio ↗")
+                                        color: win.activeAccent
+                                        font.family: win.uiFont
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                        TapHandler { onTapped: root.openStudyNote(modelData.noteId, modelData.courseId, modelData.externalPath || "") }
+                                    }
+                                    Text {
+                                        visible: !!(modelData.externalPath && modelData.externalPath.length > 0)
+                                        text: qsTr("Open .md File")
+                                        color: win.inkSafe
+                                        font.family: win.uiFont
+                                        font.pixelSize: 11
+                                        TapHandler { onTapped: backend.openLocalPath(modelData.externalPath) }
+                                    }
+                                    Text {
+                                        visible: !(modelData.noteId && modelData.noteId.length > 0)
+                                        text: qsTr("Save as Note")
+                                        color: saveNoteHover.hovered ? win.inkPrimary : win.inkMuted
+                                        font.family: win.uiFont
+                                        font.pixelSize: 11
+                                        HoverHandler { id: saveNoteHover }
+                                        TapHandler {
+                                            onTapped: {
+                                                var messageCourseId = modelData.courseId;
+                                                var nid = backend.saveBluResponseAsNote(messageCourseId, "", modelData.text);
+                                                if (nid.length > 0) root.openStudyNote(nid, messageCourseId, "");
+                                            }
                                         }
                                     }
-                                    TapHandler { onTapped: root.openCourseDetails(modelData.id) }
+                                    Text {
+                                        visible: !(modelData.externalPath && modelData.externalPath.length > 0)
+                                        text: qsTr("Save .md File")
+                                        color: extFileHover.hovered ? win.inkPrimary : win.inkMuted
+                                        font.family: win.uiFont
+                                        font.pixelSize: 11
+                                        HoverHandler { id: extFileHover }
+                                        TapHandler { onTapped: backend.exportStudyGuideFile(modelData.courseId, modelData.noteTitle || "", modelData.text, true) }
+                                    }
+                                    Text {
+                                        text: qsTr("Extract Cards")
+                                        color: extCardHover.hovered ? win.inkPrimary : win.inkMuted
+                                        font.family: win.uiFont
+                                        font.pixelSize: 11
+                                        HoverHandler { id: extCardHover }
+                                        TapHandler { onTapped: backend.generateFlashcardsWithBlu(modelData.courseId, modelData.text) }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                DropArea {
+                    id: studioDropArea
+                    anchors.fill: parent
+                    onDropped: function(drop) {
+                        if (drop.hasUrls) {
+                            for (var i = 0; i < drop.urls.length; i++)
+                                backend.addBluAttachment(drop.urls[i].toString());
+                        }
+                    }
+                }
             }
 
-            // RIGHT 50%: Interactive Teacher Chat with Blu
-            Rectangle {
+            // Staged Attachments Strip
+            Flow {
+                visible: backend.bluAttachments.length > 0
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.preferredWidth: 50
-                radius: 10
-                color: win.bgCard
-                border.width: 1
-                border.color: win.ruleColor
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 0
-
-                    // Chat Toolbar
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 52
-                        color: win.bgBase
-                        radius: 10
-                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 10; color: win.bgBase }
-                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.ruleColor }
-
+                spacing: 8
+                Repeater {
+                    model: backend.bluAttachments
+                    delegate: Rectangle {
+                        required property var modelData
+                        required property int index
+                        height: 26
+                        width: attRow.implicitWidth + 14
+                        radius: 6
+                        color: win.bgCard
+                        border.width: 1
+                        border.color: win.ruleStrong
                         RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 16
-                            anchors.rightMargin: 16
-                            spacing: 10
-
-                            Text {
-                                text: qsTr("Ask Blu")
-                                color: win.inkPrimary
-                                font.family: win.uiFont
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                            }
-
-                            BrutalDropdown {
-                                id: courseScopeDrop
-                                Layout.fillWidth: true
-                                model: root.courseChoices()
-                                textRole: "label"
-                                onActivated: function(idx) {
-                                    root.selectedCourseId = model[idx].id;
-                                }
-                            }
-
-                            BrutalButton {
-                                text: qsTr("AI Settings")
-                                flat: true
-                                implicitHeight: 28
-                                onClicked: root.openSettings()
-                            }
-                            BrutalButton {
-                                text: qsTr("Clear")
-                                flat: true
-                                implicitHeight: 28
-                                visible: backend.bluMessages.length > 0
-                                onClicked: backend.clearBluChat()
-                            }
-                        }
-                    }
-
-                    // Messages List
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-
-                        ColumnLayout {
+                            id: attRow
                             anchors.centerIn: parent
-                            width: Math.min(420, parent.width - 48)
-                            visible: backend.bluMessages.length === 0
-                            spacing: 12
-
-                            BluOrb {
-                                Layout.alignment: Qt.AlignHCenter
-                                orbSize: 58
-                                mood: backend.bluStatusMood
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                text: qsTr("Your Sapphire Study Mentor")
-                                color: win.inkPrimary
-                                font.family: win.uiFont
-                                font.pixelSize: 16
-                                font.weight: Font.Bold
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                wrapMode: Text.WordWrap
-                                color: win.inkSecondary
-                                font.family: win.uiFont
-                                font.pixelSize: 12
-                                lineHeight: 1.45
-                                text: qsTr("Ask Blu to teach concepts from your attached PDFs & notes, quiz you with flashcards, or suggest what classes to prioritize.")
-                            }
-
-                            Flow {
-                                Layout.fillWidth: true
-                                spacing: 8
-                                Repeater {
-                                    model: [
-                                        qsTr("Quiz me from my notes"),
-                                        qsTr("What should I study right now?"),
-                                        qsTr("Explain active Doing syllabus topics"),
-                                        qsTr("Debug DevTools / uploaded code or screenshot")
-                                    ]
-                                    delegate: BrutalButton {
-                                        required property string modelData
-                                        text: modelData
-                                        enabled: !backend.bluBusy
-                                        implicitHeight: 30
-                                        onClicked: backend.askBlu(modelData, root.selectedCourseId)
-                                    }
-                                }
-                            }
-                        }
-
-                        ListView {
-                            id: studioChatList
-                            anchors.fill: parent
-                            anchors.margins: 16
-                            visible: backend.bluMessages.length > 0
-                            spacing: 12
-                            clip: true
-                            model: backend.bluMessages
-                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
-
-                            delegate: Rectangle {
-                                required property var modelData
-                                readonly property bool isUser: modelData.role === "user"
-                                readonly property var msgAttachments: modelData.attachments || []
-                                width: ListView.view.width
-                                implicitHeight: sMsgCol.implicitHeight + 22
-                                radius: 10
-                                color: isUser ? win.bgCardHover : win.bgBase
-                                border.width: 1
-                                border.color: isUser ? win.ruleStrong : (modelData.isError ? win.inkDanger : "#1F3447")
-
-                                ColumnLayout {
-                                    id: sMsgCol
-                                    anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 6
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Text {
-                                            text: isUser ? qsTr("You") : qsTr("Blu")
-                                            color: isUser ? win.inkSecondary : "#7DD3FC"
-                                            font.family: win.uiFont
-                                            font.pixelSize: 11
-                                            font.weight: Font.DemiBold
-                                        }
-                                        Item { Layout.fillWidth: true }
-                                        Text {
-                                            text: modelData.time || ""
-                                            color: win.inkMuted
-                                            font.family: win.monoFont
-                                            font.pixelSize: 10
-                                        }
-                                    }
-
-                                    Flow {
-                                        visible: msgAttachments.length > 0
-                                        Layout.fillWidth: true
-                                        spacing: 8
-                                        Repeater {
-                                            model: msgAttachments
-                                            delegate: Rectangle {
-                                                required property var modelData
-                                                width: attBubbleRow.implicitWidth + 14
-                                                height: modelData.isImage ? 48 : 28
-                                                radius: 6
-                                                color: win.bgElevated
-                                                border.width: 1
-                                                border.color: win.ruleStrong
-                                                RowLayout {
-                                                    id: attBubbleRow
-                                                    anchors.centerIn: parent
-                                                    spacing: 6
-                                                    Image {
-                                                        visible: modelData.isImage
-                                                        source: modelData.previewUrl || ""
-                                                        Layout.preferredWidth: 36
-                                                        Layout.preferredHeight: 36
-                                                        fillMode: Image.PreserveAspectCrop
-                                                    }
-                                                    Text {
-                                                        text: modelData.name || ""
-                                                        color: win.inkPrimary
-                                                        font.family: win.monoFont
-                                                        font.pixelSize: 11
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: modelData.text || ""
-                                        textFormat: isUser ? Text.PlainText : Text.MarkdownText
-                                        wrapMode: Text.WordWrap
-                                        color: modelData.isError ? win.inkDanger : win.inkPrimary
-                                        font.family: win.uiFont
-                                        font.pixelSize: 13
-                                        lineHeight: 1.45
-                                    }
-                                }
-                            }
-                        }
-
-                        DropArea {
-                            id: studioDropArea
-                            anchors.fill: parent
-                            onDropped: function(drop) {
-                                if (drop.hasUrls) {
-                                    for (var i = 0; i < drop.urls.length; i++)
-                                        backend.addBluAttachment(drop.urls[i].toString());
-                                }
-                            }
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                visible: studioDropArea.containsDrag
-                                radius: 10
-                                color: "#D9050506"
-                                border.width: 2
-                                border.color: win.activeAccent
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: qsTr("Drop images, PDFs, HAR, logs, or source files for Blu")
-                                    color: win.inkPrimary
-                                    font.family: win.uiFont
-                                    font.pixelSize: 14
-                                    font.weight: Font.DemiBold
-                                }
-                            }
-                        }
-                    }
-
-                    // Staged Attachments Strip
-                    Rectangle {
-                        visible: backend.bluAttachments.length > 0 || backend.bluLastContext7Lib.length > 0
-                        Layout.fillWidth: true
-                        implicitHeight: studioAttachFlow.implicitHeight + 14
-                        color: win.bgBase
-                        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.ruleColor }
-
-                        Flow {
-                            id: studioAttachFlow
-                            anchors.fill: parent
-                            anchors.margins: 8
                             spacing: 6
-
-                            Rectangle {
-                                visible: backend.bluLastContext7Lib.length > 0
-                                height: 26
-                                width: c7PillTxt.implicitWidth + 16
-                                radius: 6
-                                color: win.bgElevated
-                                border.width: 1
-                                border.color: "#1F3447"
-                                Text {
-                                    id: c7PillTxt
-                                    anchors.centerIn: parent
-                                    text: "Context7: " + backend.bluLastContext7Lib
-                                    color: "#7DD3FC"
-                                    font.family: win.monoFont
-                                    font.pixelSize: 10
-                                }
-                            }
-
-                            Repeater {
-                                model: backend.bluAttachments
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    required property int index
-                                    height: modelData.isImage ? 36 : 26
-                                    width: stAttRow.implicitWidth + 14
-                                    radius: 6
-                                    color: win.bgElevated
-                                    border.width: 1
-                                    border.color: win.ruleStrong
-
-                                    RowLayout {
-                                        id: stAttRow
-                                        anchors.centerIn: parent
-                                        spacing: 6
-                                        Image {
-                                            visible: modelData.isImage
-                                            source: modelData.previewUrl || ""
-                                            Layout.preferredWidth: 26
-                                            Layout.preferredHeight: 26
-                                            fillMode: Image.PreserveAspectCrop
-                                        }
-                                        Text {
-                                            text: (modelData.name || "") + " (" + (modelData.sizeLabel || "") + ")"
-                                            color: win.inkPrimary
-                                            font.family: win.monoFont
-                                            font.pixelSize: 11
-                                        }
-                                        Text {
-                                            text: "×"
-                                            color: win.inkSecondary
-                                            font.pixelSize: 13
-                                            TapHandler { onTapped: backend.removeBluAttachment(index) }
-                                        }
-                                    }
-                                }
-                            }
+                            Text { text: modelData.name || ""; color: win.inkSecondary; font.family: win.monoFont; font.pixelSize: 11 }
+                            Text { text: "×"; color: win.inkMuted; font.pixelSize: 12; TapHandler { onTapped: backend.removeBluAttachment(index) } }
                         }
                     }
+                }
+            }
 
-                    // Bottom Chat Input
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 60
-                        color: win.bgBase
-                        radius: 10
-                        Rectangle { anchors.top: parent.top; width: parent.width; height: 10; color: win.bgBase }
-                        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.ruleColor }
+            // Quick Suggestion Links (Above Input) — wrapped
+            Flow {
+                Layout.fillWidth: true
+                spacing: 16
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 14
-                            spacing: 8
+                Repeater {
+                    model: [
+                        qsTr("Make study notes for my weakest course"),
+                        qsTr("Plan my week"),
+                        qsTr("What can I skip?"),
+                        qsTr("Quiz me from my notes")
+                    ]
+                    delegate: Text {
+                        required property string modelData
+                        text: modelData
+                        color: sugHover.hovered ? win.inkPrimary : win.inkMuted
+                        font.family: win.uiFont
+                        font.pixelSize: 12
+                        HoverHandler { id: sugHover }
+                        TapHandler { onTapped: if (!backend.bluBusy) backend.askBlu(modelData, root.selectedCourseId) }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Text {
+                    text: qsTr("+ Attach file")
+                    color: attHover.hovered ? win.inkPrimary : win.inkMuted
+                    font.family: win.uiFont
+                    font.pixelSize: 12
+                    HoverHandler { id: attHover }
+                    TapHandler { onTapped: if (!backend.bluBusy) backend.pickBluAttachment() }
+                }
+            }
 
-                            BrutalButton {
-                                text: qsTr("+ File")
-                                implicitHeight: 34
-                                enabled: !backend.bluBusy
-                                onClicked: backend.pickBluAttachment()
-                            }
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Cloud provider: %1 · question and attached files").arg(backend.aiProvider)
+                color: win.inkMuted
+                font.family: win.uiFont
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
 
-                            BrutalField {
-                                id: studioInput
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Ask Blu about courses, screenshots, DevTools bugs, or /docs <lib>...")
-                                onAccepted: {
-                                    if ((text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy) {
-                                        backend.askBlu(text.trim(), root.selectedCourseId);
-                                        text = "";
-                                    }
-                                }
-                            }
+            // Bottom Input Row
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
 
-                            AccentButton {
-                                text: backend.bluBusy ? qsTr("Thinking...") : qsTr("Send")
-                                enabled: (studioInput.text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy
-                                onClicked: {
-                                    backend.askBlu(studioInput.text.trim(), root.selectedCourseId);
-                                    studioInput.text = "";
-                                }
-                            }
+                BrutalField {
+                    id: studioInput
+                    Layout.fillWidth: true
+                    implicitHeight: 40
+                    fillColor: win.bgCard
+                    placeholderText: qsTr("Ask Blu")
+                    Accessible.description: qsTr("Sends your question and attached files to %1 when AI is configured.").arg(backend.aiProvider)
+                    onAccepted: {
+                        if ((text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy) {
+                            backend.askBlu(text.trim(), root.selectedCourseId);
+                            text = "";
                         }
                     }
+                }
+                BrutalButton {
+                    text: backend.bluBusy ? qsTr("Thinking...") : qsTr("Send")
+                    flat: true
+                    enabled: (studioInput.text.trim().length > 0 || backend.bluAttachments.length > 0) && !backend.bluBusy
+                    onClicked: {
+                        backend.askBlu(studioInput.text.trim(), root.selectedCourseId);
+                        studioInput.text = "";
+                    }
+                }
+            }
                 }
             }
         }

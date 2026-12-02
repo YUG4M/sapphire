@@ -9,12 +9,12 @@ Item {
     property alias echoMode: input.echoMode
     property alias readOnly: input.readOnly
     property alias activeFocusOnInput: input.activeFocus
-    property color borderColor: input.activeFocus ? win.activeAccent : win.ruleStrong
-    property color fillColor: win.bgBase
+    property color borderColor: input.activeFocus ? win.ruleStrong : win.ruleColor
+    property color fillColor: win.bgElevated
     signal accepted()
     signal textEdited()
 
-    implicitHeight: 38
+    implicitHeight: 36
     implicitWidth: 200
 
     function forceInputFocus() {
@@ -28,7 +28,7 @@ Item {
         border.color: fieldRoot.borderColor
         radius: 8
 
-        Behavior on border.color { ColorAnimation { duration: 110 } }
+        Behavior on border.color { ColorAnimation { duration: 100 } }
     }
 
     Text {
@@ -38,7 +38,7 @@ Item {
         verticalAlignment: Text.AlignVCenter
         visible: input.text.length === 0
         text: fieldRoot.placeholderText
-        color: win.inkSecondary
+        color: win.inkMuted
         font: input.font
         elide: Text.ElideRight
     }

@@ -290,9 +290,9 @@ Item {
                     Layout.fillWidth: true
                     spacing: 10
                     BrutalButton {
-                        text: qsTr("Snooze +5m (Space)")
+                        text: qsTr("Snooze +%1m (Space)").arg(backend.defaultSnoozeMinutes)
                         implicitHeight: 38
-                        onClicked: backend.snoozeActiveAlarm(5)
+                        onClicked: backend.snoozeActiveAlarm(backend.defaultSnoozeMinutes)
                     }
                     BrutalButton {
                         text: qsTr("Snooze +10m")
@@ -303,6 +303,15 @@ Item {
                         text: qsTr("Snooze +15m")
                         implicitHeight: 38
                         onClicked: backend.snoozeActiveAlarm(15)
+                    }
+                    AccentButton {
+                        visible: (backend.activeAlarm.id || "") === "focus-done" && backend.focusBreakMinutes > 0
+                        text: qsTr("Start %1m Break").arg(backend.focusBreakMinutes)
+                        implicitHeight: 38
+                        onClicked: {
+                            backend.dismissActiveAlarm();
+                            backend.startBreakPhase();
+                        }
                     }
                     Item { Layout.fillWidth: true }
                     Rectangle {

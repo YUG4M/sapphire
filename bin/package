@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+sapphire_repo="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+sapphire_rev="$(git -C "$sapphire_repo" rev-parse --verify "${1:-HEAD}^{commit}")"
+sapphire_out="$sapphire_repo/build/packages/$sapphire_rev"
+sapphire_stage="$(mktemp -d)"
+trap 'rm -rf "$sapphire_stage"' EXIT HUP INT TERM
+
+cd "$sapphire_stage"
+git -C "$sapphire_repo" show "$sapphire_rev:pkgbuild/PKGBUILD" > PKGBUILD
+git -C "$sapphire_repo" archive --format=tar.gz --prefix=sapphire/ "$sapphire_rev" > sapphire-source.tar.gz
+sapphire_sha="$(sha256sum sapphire-source.tar.gz | cut -d ' ' -f1)"
+sed -i "s/^source=().*/source=('sapphire-source.tar.gz')/; s/^sha256sums=().*/sha256sums=('$sapphire_sha')/; s|^  cd \"\$startdir/\.\.\"|  cd \"\$srcdir/sapphire\"|; s|\$startdir/sapphire\.|\$srcdir/sapphire/pkgbuild/sapphire.|g" PKGBUILD
+PKGDEST="$sapphire_stage" makepkg --cleanbuild --force
+mkdir -p "$sapphire_out"
+cp -- ./*.pkg.tar.* "$sapphire_out/"
+cd "$sapphire_out"
+printf '%s\n' "$sapphire_rev" > REVISION
+sha256sum -- ./*.pkg.tar.* > SHA256SUMS
+printf '%s\n' "$sapphire_out"
